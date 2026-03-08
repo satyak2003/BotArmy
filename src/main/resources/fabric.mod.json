@@ -1,0 +1,42 @@
+{
+	"schemaVersion": 1,
+	"id": "godeyearmy",
+	"version": "${version}",
+	"name": "godeyearmy",
+	"description": "The Army Marches Forward!!",
+	"authors": [
+		"Carlo Goldfield"
+	],
+	"contact": {
+		"homepage": "https://fabricmc.net/",
+		"sources": "https://github.com/FabricMC/fabric-example-mod"
+	},
+	"license": "GNU GPLv3",
+	"icon": "assets/godeyearmy/icon.png",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"com.godeyearmy.Godeyearmy"
+		],
+		"client": [
+			"com.godeyearmy.GodeyearmyClient"
+		],
+		"fabric-datagen": [
+			"com.godeyearmy.GodeyearmyDataGenerator"
+		]
+	},
+	"mixins": [
+		"godeyearmy.mixins.json",
+		{
+			"config": "godeyearmy.client.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.18.4",
+		"minecraft": "~1.21.11",
+		"java": ">=21",
+		"fabric-api": "*",
+		"carpet": "*"
+	}
+}
