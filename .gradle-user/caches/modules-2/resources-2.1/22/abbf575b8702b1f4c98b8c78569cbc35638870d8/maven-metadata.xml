@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<metadata modelVersion="1.1.0">
+  <groupId>net.fabricmc.fabric-loom</groupId>
+  <artifactId>net.fabricmc.fabric-loom.gradle.plugin</artifactId>
+  <versioning>
+    <lastUpdated>20260807132355</lastUpdated>
+    <snapshot>
+      <timestamp>20260807.132355</timestamp>
+      <buildNumber>19</buildNumber>
+    </snapshot>
+    <snapshotVersions>
+      <snapshotVersion>
+        <extension>pom</extension>
+        <value>1.17-20260807.132355-19</value>
+        <updated>20260807132355</updated>
+      </snapshotVersion>
+    </snapshotVersions>
+  </versioning>
+  <version>1.17-SNAPSHOT</version>
+</metadata>

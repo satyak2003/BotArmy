@@ -1,30 +1,36 @@
 package com.godeyearmy.ai;
 
-import net.minecraft.command.argument.EntityAnchorArgumentType;
-import net.minecraft.component.DataComponentTypes;
-import net.minecraft.component.type.ItemEnchantmentsComponent;
-import net.minecraft.component.type.PotionContentsComponent;
-import net.minecraft.enchantment.Enchantment;
-import net.minecraft.enchantment.Enchantments;
-import net.minecraft.entity.Entity;
-import net.minecraft.entity.EquipmentSlot;
-import net.minecraft.entity.LivingEntity;
-import net.minecraft.entity.player.PlayerInventory;
-import net.minecraft.item.Item;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
-import net.minecraft.potion.Potions;
-import net.minecraft.registry.Registry;
-import net.minecraft.registry.RegistryKey;
-import net.minecraft.registry.RegistryKeys;
-import net.minecraft.registry.entry.RegistryEntry;
-import net.minecraft.server.network.ServerPlayerEntity;
-import net.minecraft.server.world.ServerWorld;
-import net.minecraft.util.Hand;
-import net.minecraft.util.hit.BlockHitResult;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.item.enchantment.ItemEnchantments;
+import net.minecraft.world.item.alchemy.PotionContents;
+import net.minecraft.world.item.enchantment.Enchantment;
+import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.alchemy.Potions;
+import net.minecraft.core.Registry;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.phys.Vec3;
+
+import com.godeyearmy.ai.strategy.BotContext;
+import com.godeyearmy.ai.strategy.CombatManager;
+import com.godeyearmy.config.ArmyConfigManager;
+import com.godeyearmy.config.ArmyConfig;
 
 import java.lang.reflect.Field;
 import java.util.HashMap;
@@ -39,34 +45,58 @@ public class ArmyAI {
         IDLE, PATROL, ATTACK
     }
 
-    public static UUID targetUUID = null;
+    public static Map<UUID, UUID> botTargets = new HashMap<>();
     public static Map<UUID, State> botStates = new HashMap<>();
+    public static Map<UUID, ArmyConfig.BotClass> botClasses = new HashMap<>();
+    public static final Map<String, ArmyConfig.BotClass> pendingBotClasses = new HashMap<>();
+    
+    public record BotGearConfig(String helmet, String chestplate, String leggings, String boots, String sword, boolean maxEnchantArmor, boolean randomProt, boolean enchantSword) {}
+    public static final Map<String, BotGearConfig> pendingGear = new HashMap<>();
 
     // --- STUCK DETECTION & COOLDOWNS ---
-    private static final Map<UUID, Long> windChargeCooldowns = new HashMap<>();
-    private static final Map<UUID, Long> blockPlaceCooldowns = new HashMap<>();
-    private static final Map<UUID, Long> pearlCooldowns = new HashMap<>();
+    public static final Map<UUID, Long> windChargeCooldowns = new HashMap<>();
+    public static final Map<UUID, Long> blockPlaceCooldowns = new HashMap<>();
+    public static final Map<UUID, Long> pearlCooldowns = new HashMap<>();
+    public static final Map<UUID, Long> potionCooldowns = new HashMap<>();
 
     // Tracks where the bot was 1 second ago to detect if it's stuck
-    private static final Map<UUID, Vec3d> lastPositions = new HashMap<>();
-    private static final Map<UUID, Integer> stuckTicks = new HashMap<>();
+    public static final Map<UUID, Vec3> lastPositions = new HashMap<>();
+    public static final Map<UUID, Integer> stuckTicks = new HashMap<>();
 
-    private static final Random random = new Random();
+    public static final Random random = new Random();
 
-    public static void tick(ServerPlayerEntity bot) {
-        if (bot.getMainHandStack().isEmpty()) equipBot(bot);
+    public static void tick(ServerPlayer bot) {
+        String name = bot.getName().getString();
 
-        botStates.putIfAbsent(bot.getUuid(), State.IDLE);
-        State currentState = botStates.get(bot.getUuid());
-
-        LivingEntity target = null;
-        if (targetUUID != null) {
-            Entity entity = bot.getEntityWorld().getEntity(targetUUID);
-            if (entity instanceof LivingEntity) target = (LivingEntity) entity;
+        if (pendingBotClasses.containsKey(name)) {
+            botClasses.put(bot.getUUID(), pendingBotClasses.remove(name));
         }
 
-        if (currentState == State.ATTACK && target != null && target.isAlive() && target.getEntityWorld() == bot.getEntityWorld()) {
-            handleCombat(bot, target);
+        if (pendingGear.containsKey(name)) {
+            BotGearConfig gear = pendingGear.remove(name);
+            bot.getInventory().clearContent(); // Clear old gear from previous sessions
+            if (gear != null) {
+                equipBot(bot, gear.helmet(), gear.chestplate(), gear.leggings(), gear.boots(), gear.sword(), gear.maxEnchantArmor(), gear.randomProt(), gear.enchantSword());
+            }
+        } else if (bot.getMainHandItem().isEmpty()) {
+            // Only apply fallback if they naturally spawned with nothing and weren't in pendingGear
+            equipBot(bot, "diamond", "diamond", "diamond", "diamond", "diamond", false, false, false);
+        }
+
+        botStates.putIfAbsent(bot.getUUID(), State.IDLE);
+        State currentState = botStates.get(bot.getUUID());
+
+        LivingEntity target = null;
+        UUID targetId = botTargets.get(bot.getUUID());
+        if (targetId != null) {
+            Entity entity = bot.level().getEntity(targetId);
+            if (entity instanceof LivingEntity le) target = le;
+        }
+
+        if (currentState == State.ATTACK && target != null && target.isAlive() && target.level() == bot.level()) {
+            ArmyConfig.BotClass bClass = botClasses.getOrDefault(bot.getUUID(), ArmyConfig.BotClass.CLASSIC);
+            BotContext ctx = new BotContext(bot, target, ArmyConfigManager.getConfig().currentDifficulty, bClass);
+            CombatManager.getStrategy(bClass).tick(ctx);
         } else if (currentState == State.PATROL) {
             handlePatrol(bot);
         } else {
@@ -74,280 +104,173 @@ public class ArmyAI {
         }
     }
 
-    private static void handleIdle(ServerPlayerEntity bot) {
-        bot.setVelocity(0, bot.getVelocity().y, 0);
-        if (bot.age % 60 == 0 && random.nextInt(3) == 0) {
+    public static void handleIdle(ServerPlayer bot) {
+        bot.setDeltaMovement(0, bot.getDeltaMovement().y, 0);
+        if (bot.tickCount % 60 == 0 && random.nextInt(3) == 0) {
             float lookChange = (random.nextFloat() - 0.5f) * 60;
-            bot.setYaw(bot.getYaw() + lookChange);
+            bot.setYRot(bot.getYRot() + lookChange);
         }
     }
 
-    private static void handleCombat(ServerPlayerEntity bot, LivingEntity target) {
-        double dist = bot.distanceTo(target);
-        boolean lowHealth = bot.getHealth() < 8.0f;
-        long time = bot.getEntityWorld().getTime();
-
-        // --- STUCK DETECTION LOGIC ---
-        // Update position tracker every 20 ticks (1 second)
-        if (bot.age % 20 == 0) {
-            Vec3d lastPos = lastPositions.get(bot.getUuid());
-            // If we haven't moved much (< 1.0 block) but we are trying to chase
-            if (lastPos != null && lastPos.distanceTo(bot.getEntityPos()) < 1.0 && dist > 3.0) {
-                stuckTicks.merge(bot.getUuid(), 1, Integer::sum);
-            } else {
-                stuckTicks.put(bot.getUuid(), 0); // Reset if moving fine
-            }
-            lastPositions.put(bot.getUuid(), bot.getEntityPos());
-        }
-
-        int stuckCount = stuckTicks.getOrDefault(bot.getUuid(), 0);
-        boolean isStuckInWater = bot.isTouchingWater() && !target.isTouchingWater();
-        boolean isStuckInHole = stuckCount >= 2; // Stuck for 2+ seconds
-
-        // --- 0. ESCAPE LOGIC (Pearls / Wind Charge) ---
-
-        // A. ENDER PEARL ESCAPE (If Stuck in Water or Hole)
-        if ((isStuckInWater || isStuckInHole) && dist > 5.0) {
-            long lastPearl = pearlCooldowns.getOrDefault(bot.getUuid(), 0L);
-            if ((time - lastPearl) > 60) { // 3s Cooldown
-                // Switch to Pearls (Slot 5)
-                if (getSelectedSlot(bot) != 5) setSelectedSlot(bot, 5);
-
-                // Look at target but aim UP (-45 degrees pitch) to throw out of hole
-                bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, target.getEyePos());
-                bot.setPitch(-45.0f);
-
-                // Throw
-                bot.getMainHandStack().use(bot.getEntityWorld(), bot, Hand.MAIN_HAND);
-                bot.swingHand(Hand.MAIN_HAND);
-
-                pearlCooldowns.put(bot.getUuid(), time);
-                stuckTicks.put(bot.getUuid(), 0); // Reset stuck counter
-                return; // Action taken, skip rest
-            }
-        }
-
-        // B. WIND CHARGE JUMP (If blocked by wall & target is high)
-        double yDiff = target.getY() - bot.getY();
-        long lastCharge = windChargeCooldowns.getOrDefault(bot.getUuid(), 0L);
-        boolean canUseCharge = (time - lastCharge) > 40;
-
-        if (yDiff > 2.5 && dist < 5.0 && bot.horizontalCollision && canUseCharge) {
-            if (getSelectedSlot(bot) != 2) setSelectedSlot(bot, 2);
-            bot.setPitch(90.0f); // Look down
-            bot.getMainHandStack().use(bot.getEntityWorld(), bot, Hand.MAIN_HAND);
-            bot.swingHand(Hand.MAIN_HAND);
-            windChargeCooldowns.put(bot.getUuid(), time);
-            return;
-        }
-
-        // --- 1. HEALING ---
-        if (lowHealth) {
-            if (dist < 3.5) { // Cornered
-                if (getSelectedSlot(bot) != 0) setSelectedSlot(bot, 0);
-                bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, target.getEyePos());
-                if (bot.getAttackCooldownProgress(0.0f) >= 0.8f) {
-                    bot.swingHand(Hand.MAIN_HAND);
-                    bot.attack(target);
-                }
-                return;
-            }
-
-            if (getSelectedSlot(bot) != 1) setSelectedSlot(bot, 1);
-            if (!bot.isUsingItem()) bot.setCurrentHand(Hand.MAIN_HAND);
-
-            Vec3d awayDir = bot.getEntityPos().subtract(target.getEntityPos()).normalize();
-            Vec3d lookTarget = bot.getEntityPos().add(awayDir.multiply(5));
-            bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, lookTarget);
-
-            Vec3d sep = getSeparation(bot);
-            applyVelocityRaw(bot, (awayDir.x + sep.x) * 0.45, (awayDir.z + sep.z) * 0.45);
-            bot.setSprinting(true);
-
-            if (bot.horizontalCollision && bot.isOnGround()) bot.jump();
-            return;
-        }
-
-        // --- 2. ATTACK ---
-        if (getSelectedSlot(bot) != 0) setSelectedSlot(bot, 0);
-
-        boolean isAttackReady = bot.getAttackCooldownProgress(0.0f) >= 1.0f;
-        boolean isShieldUser = (Math.abs(bot.getUuid().hashCode()) % 2) == 0;
-
-        if (isShieldUser) {
-            ItemStack offhand = bot.getOffHandStack();
-            if (offhand.getItem() == Items.SHIELD) {
-                if (!bot.isUsingItem() && !isAttackReady && random.nextFloat() < 0.3f) {
-                    bot.setCurrentHand(Hand.OFF_HAND);
-                } else if (isAttackReady && bot.isBlocking()) {
-                    bot.clearActiveItem();
-                }
-            }
-        }
-
-        bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, target.getEyePos());
-        Vec3d separation = getSeparation(bot);
-        Vec3d jitter = getRandomJitter(bot);
-
-        if (dist > 3.0) {
-            Vec3d dir = target.getEntityPos().subtract(bot.getEntityPos()).normalize();
-            double moveX = dir.x * 0.28 + separation.x * 0.3 + jitter.x;
-            double moveZ = dir.z * 0.28 + separation.z * 0.3 + jitter.z;
-            applyVelocityRaw(bot, moveX, moveZ);
-            bot.setSprinting(true);
-            if (bot.horizontalCollision && bot.isOnGround()) bot.jump();
-        } else {
-            applyVelocityRaw(bot, separation.x * 0.15 + jitter.x, separation.z * 0.15 + jitter.z);
-            bot.setSprinting(false);
-            if (isAttackReady) {
-                if (bot.isBlocking()) bot.clearActiveItem();
-                if (bot.isOnGround() && random.nextBoolean()) bot.jump();
-                bot.swingHand(Hand.MAIN_HAND);
-                bot.attack(target);
-            }
-        }
-
-        // "Sweaty" Block Place Logic (Occasional)
-        boolean isSweaty = (Math.abs(bot.getUuid().hashCode()) % 4) == 0;
-        long lastBlock = blockPlaceCooldowns.getOrDefault(bot.getUuid(), 0L);
-        if (isSweaty && dist > 6.0 && bot.isSprinting() && (time - lastBlock) > 20) {
-            if (bot.isOnGround() && random.nextFloat() < 0.15f) {
-                bot.jump();
-                int prevSlot = getSelectedSlot(bot);
-                setSelectedSlot(bot, 8); // Slot 8 = Obsidian
-                BlockPos placePos = bot.getBlockPos().down();
-                if (bot.getEntityWorld().getBlockState(placePos).isAir()) {
-                    bot.interactionManager.interactBlock(bot, bot.getEntityWorld(), bot.getMainHandStack(), Hand.MAIN_HAND,
-                            new BlockHitResult(Vec3d.ofCenter(placePos), Direction.UP, placePos, false));
-                    bot.swingHand(Hand.MAIN_HAND);
-                }
-                setSelectedSlot(bot, prevSlot);
-                blockPlaceCooldowns.put(bot.getUuid(), time);
-            }
-        }
-    }
-
-    private static void handlePatrol(ServerPlayerEntity bot) {
+    private static void handlePatrol(ServerPlayer bot) {
         long cycleLength = 200;
-        long uniqueOffset = bot.getUuid().hashCode();
-        long timer = (bot.getEntityWorld().getTime() + uniqueOffset) % cycleLength;
+        long uniqueOffset = bot.getUUID().hashCode();
+        long timer = (bot.level().getGameTime() + uniqueOffset) % cycleLength;
 
         if (timer < 60) {
-            long currentCycleSeed = (bot.getEntityWorld().getTime() + uniqueOffset) / cycleLength;
+            long currentCycleSeed = (bot.level().getGameTime() + uniqueOffset) / cycleLength;
             Random cycleRandom = new Random(currentCycleSeed);
             double angle = Math.toRadians(cycleRandom.nextInt(360));
             double speed = 0.12;
-            Vec3d separation = getSeparation(bot);
+            Vec3 separation = getSeparation(bot);
             applySafeVelocity(bot, Math.cos(angle) * speed + separation.x, Math.sin(angle) * speed + separation.z);
-            Vec3d lookPos = bot.getEntityPos().add(Math.cos(angle) * 5, 0, Math.sin(angle) * 5);
-            bot.lookAt(EntityAnchorArgumentType.EntityAnchor.EYES, lookPos);
-            if (bot.horizontalCollision && bot.isOnGround()) bot.jump();
+            Vec3 lookPos = bot.position().add(Math.cos(angle) * 5, 0, Math.sin(angle) * 5);
+            bot.lookAt(EntityAnchorArgument.Anchor.EYES, lookPos);
+            if (bot.horizontalCollision && bot.onGround()) bot.jumpFromGround();
         } else {
             applyVelocityRaw(bot, 0, 0);
             if (timer % 40 == 0) {
                 float scanAngle = (random.nextFloat() - 0.5f) * 120;
-                bot.setYaw(bot.getYaw() + scanAngle);
+                bot.setYRot(bot.getYRot() + scanAngle);
             }
         }
     }
 
     // --- MOVEMENT UTILS ---
-    private static void applyVelocityRaw(ServerPlayerEntity bot, double x, double z) {
-        Vec3d current = bot.getVelocity();
-        bot.setVelocity(x, current.y, z);
+    public static void applyVelocityRaw(ServerPlayer bot, double x, double z) {
+        Vec3 current = bot.getDeltaMovement();
+        bot.setDeltaMovement(x, current.y, z);
     }
 
-    private static void applySafeVelocity(ServerPlayerEntity bot, double x, double z) {
-        if (x == 0 && z == 0) { bot.setVelocity(0, bot.getVelocity().y, 0); return; }
-        Vec3d currentPos = bot.getEntityPos();
-        Vec3d moveVec = new Vec3d(x, 0, z).normalize().multiply(1.0);
-        BlockPos nextBlockPos = BlockPos.ofFloored(currentPos.add(moveVec));
-        BlockPos groundBelowNext = nextBlockPos.down();
-        boolean isLedge = bot.getEntityWorld().getBlockState(groundBelowNext).isAir() && bot.isOnGround();
-        if (isLedge) { bot.setVelocity(0, bot.getVelocity().y, 0); }
-        else { bot.setVelocity(x, bot.getVelocity().y, z); }
+    private static void applySafeVelocity(ServerPlayer bot, double x, double z) {
+        if (x == 0 && z == 0) { bot.setDeltaMovement(0, bot.getDeltaMovement().y, 0); return; }
+        Vec3 currentPos = bot.position();
+        Vec3 moveVec = new Vec3(x, 0, z).normalize().scale(1.0);
+        BlockPos nextBlockPos = BlockPos.containing(currentPos.add(moveVec));
+        BlockPos groundBelowNext = nextBlockPos.below();
+        boolean isLedge = bot.level().getBlockState(groundBelowNext).isAir() && bot.onGround();
+        if (isLedge) { bot.setDeltaMovement(0, bot.getDeltaMovement().y, 0); }
+        else { bot.setDeltaMovement(x, bot.getDeltaMovement().y, z); }
     }
 
-    private static Vec3d getSeparation(ServerPlayerEntity bot) {
-        Vec3d force = Vec3d.ZERO;
-        List<ServerPlayerEntity> neighbors = bot.getEntityWorld().getEntitiesByClass(ServerPlayerEntity.class, bot.getBoundingBox().expand(2.5), e -> e != bot);
-        for (ServerPlayerEntity neighbor : neighbors) {
+    public static Vec3 getSeparation(ServerPlayer bot) {
+        Vec3 force = Vec3.ZERO;
+        ArmyConfig.BotClass myClass = botClasses.getOrDefault(bot.getUUID(), ArmyConfig.BotClass.CLASSIC);
+        
+        double myRadius = 2.5;
+        double myWeight = 1.0;
+        if (myClass == ArmyConfig.BotClass.MINECART) { myRadius = 5.5; myWeight = 2.5; }
+        else if (myClass == ArmyConfig.BotClass.GROUND_MACE) { myRadius = 4.5; myWeight = 2.0; }
+        else if (myClass == ArmyConfig.BotClass.ELYTRA_MACE) { myRadius = 4.0; myWeight = 1.5; }
+
+        List<ServerPlayer> neighbors = bot.level().getEntitiesOfClass(ServerPlayer.class, bot.getBoundingBox().inflate(5.5), e -> e != bot);
+        for (ServerPlayer neighbor : neighbors) {
             if (neighbor.getClass().getName().contains("Fake")) {
-                Vec3d away = bot.getEntityPos().subtract(neighbor.getEntityPos());
+                ArmyConfig.BotClass nClass = botClasses.getOrDefault(neighbor.getUUID(), ArmyConfig.BotClass.CLASSIC);
+                
+                double nRadius = 2.5;
+                double nWeight = 1.0;
+                if (nClass == ArmyConfig.BotClass.MINECART) { nRadius = 5.5; nWeight = 2.5; }
+                else if (nClass == ArmyConfig.BotClass.GROUND_MACE) { nRadius = 4.5; nWeight = 2.0; }
+                else if (nClass == ArmyConfig.BotClass.ELYTRA_MACE) { nRadius = 4.0; nWeight = 1.5; }
+
+                double effectiveRadius = Math.max(myRadius, nRadius);
+                double combinedWeight = Math.max(myWeight, nWeight);
+                
+                Vec3 away = bot.position().subtract(neighbor.position());
                 double dist = away.length();
-                if (dist < 2.5) { force = force.add(away.normalize().multiply(1.0 - (dist / 2.5))); }
+                if (dist > 0 && dist < effectiveRadius) {
+                    double strength = (1.0 - (dist / effectiveRadius)) * combinedWeight;
+                    force = force.add(away.normalize().scale(strength));
+                }
             }
         }
-        return force.multiply(0.35);
+        // Increased scale to ensure bots forcefully push each other away and fan out into an arc
+        return force.scale(0.85); 
     }
 
-    private static Vec3d getRandomJitter(ServerPlayerEntity bot) {
-        if (bot.age % 10 == 0) {
-            double rx = (random.nextDouble() - 0.5) * 0.05;
-            double rz = (random.nextDouble() - 0.5) * 0.05;
-            return new Vec3d(rx, 0, rz);
+    public static Vec3 getRandomJitter(ServerPlayer bot) {
+        if (bot.tickCount % 5 == 0) {
+            double rx = (random.nextDouble() - 0.5) * 0.25;
+            double rz = (random.nextDouble() - 0.5) * 0.25;
+            return new Vec3(rx, 0, rz);
         }
-        return Vec3d.ZERO;
+        return Vec3.ZERO;
     }
 
     // --- GEAR LOGIC (Hotbar Updated) ---
-    private static void equipBot(ServerPlayerEntity bot) {
-        if (!(bot.getEntityWorld() instanceof ServerWorld world)) return;
-        Registry<Enchantment> registry = world.getRegistryManager().getOrThrow(RegistryKeys.ENCHANTMENT);
+    public static void equipBot(ServerPlayer bot, String helmetMat, String chestplateMat, String leggingsMat, String bootsMat, String swordMat, boolean maxEnchantArmor, boolean randomProt, boolean enchantSword) {
+        if (!(bot.level() instanceof ServerLevel world)) return;
+        
+        bot.setGameMode(net.minecraft.world.level.GameType.SURVIVAL);
+        
+        Registry<Enchantment> registry = world.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
 
-        boolean isShieldUser = (Math.abs(bot.getUuid().hashCode()) % 2) == 0;
-        if (isShieldUser) {
-            bot.equipStack(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+        ArmyConfig.BotClass bClass = botClasses.getOrDefault(bot.getUUID(), ArmyConfig.BotClass.CLASSIC);
+        boolean isShieldUser;
+        if (bClass == ArmyConfig.BotClass.SWORD || bClass == ArmyConfig.BotClass.CRYSTAL || bClass == ArmyConfig.BotClass.GROUND_MACE || bClass == ArmyConfig.BotClass.ELYTRA_MACE) {
+            isShieldUser = false;
+        } else if (bClass == ArmyConfig.BotClass.AXE) {
+            isShieldUser = true;
         } else {
-            bot.equipStack(EquipmentSlot.OFFHAND, new ItemStack(Items.TOTEM_OF_UNDYING));
+            isShieldUser = (Math.abs(bot.getUUID().hashCode()) % 2) == 0;
+        }
+
+        if (isShieldUser) {
+            bot.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+        } else {
+            bot.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.TOTEM_OF_UNDYING));
         }
 
         // Armor
-        ItemStack helmet = new ItemStack(Items.DIAMOND_HELMET);
-        addEnchants(helmet, registry, new EnchData[] {
-                new EnchData(Enchantments.PROTECTION, 4), new EnchData(Enchantments.UNBREAKING, 3),
-                new EnchData(Enchantments.MENDING, 1), new EnchData(Enchantments.AQUA_AFFINITY, 1),
-                new EnchData(Enchantments.RESPIRATION, 3)
-        });
-        bot.equipStack(EquipmentSlot.HEAD, helmet);
+        ItemStack helmet = new ItemStack(getArmorItem(helmetMat, EquipmentSlot.HEAD));
+        ItemStack chest = new ItemStack(getArmorItem(chestplateMat, EquipmentSlot.CHEST));
+        ItemStack legs = new ItemStack(getArmorItem(leggingsMat, EquipmentSlot.LEGS));
+        ItemStack boots = new ItemStack(getArmorItem(bootsMat, EquipmentSlot.FEET));
 
-        ItemStack chest = new ItemStack(Items.DIAMOND_CHESTPLATE);
-        addEnchants(chest, registry, new EnchData[] {
-                new EnchData(Enchantments.PROTECTION, 4), new EnchData(Enchantments.UNBREAKING, 3),
-                new EnchData(Enchantments.MENDING, 1)
-        });
-        bot.equipStack(EquipmentSlot.CHEST, chest);
+        if (maxEnchantArmor) {
+            addEnchants(helmet, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, 4), new EnchData(Enchantments.UNBREAKING, 3) });
+            addEnchants(chest, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, 4), new EnchData(Enchantments.UNBREAKING, 3) });
+            addEnchants(legs, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, 4), new EnchData(Enchantments.UNBREAKING, 3) });
+            addEnchants(boots, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, 4), new EnchData(Enchantments.UNBREAKING, 3) });
+        } else if (randomProt) {
+            int protLevel = random.nextBoolean() ? 3 : 2;
+            addEnchants(helmet, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, protLevel) });
+            addEnchants(chest, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, protLevel) });
+            addEnchants(legs, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, protLevel) });
+            addEnchants(boots, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, protLevel) });
+        }
 
-        ItemStack legs = new ItemStack(Items.DIAMOND_LEGGINGS);
-        addEnchants(legs, registry, new EnchData[] {
-                new EnchData(Enchantments.PROTECTION, 4), new EnchData(Enchantments.UNBREAKING, 3),
-                new EnchData(Enchantments.MENDING, 1), new EnchData(Enchantments.SWIFT_SNEAK, 2)
-        });
-        bot.equipStack(EquipmentSlot.LEGS, legs);
-
-        ItemStack boots = new ItemStack(Items.DIAMOND_BOOTS);
-        addEnchants(boots, registry, new EnchData[] {
-                new EnchData(Enchantments.PROTECTION, 4), new EnchData(Enchantments.UNBREAKING, 3),
-                new EnchData(Enchantments.MENDING, 1), new EnchData(Enchantments.FEATHER_FALLING, 4),
-                new EnchData(Enchantments.SOUL_SPEED, 1), new EnchData(Enchantments.DEPTH_STRIDER, 3)
-        });
-        bot.equipStack(EquipmentSlot.FEET, boots);
+        bot.setItemSlot(EquipmentSlot.HEAD, helmet);
+        bot.setItemSlot(EquipmentSlot.CHEST, chest);
+        bot.setItemSlot(EquipmentSlot.LEGS, legs);
+        bot.setItemSlot(EquipmentSlot.FEET, boots);
 
         // --- HOTBAR ---
-        // 0: Sword
-        ItemStack sword = new ItemStack(Items.DIAMOND_SWORD);
-        addEnchants(sword, registry, new EnchData[] {
-                new EnchData(Enchantments.SHARPNESS, 4), new EnchData(Enchantments.UNBREAKING, 3),
-                new EnchData(Enchantments.MENDING, 1), new EnchData(Enchantments.LOOTING, 3),
-                new EnchData(Enchantments.KNOCKBACK, 1)
-        });
-        bot.getInventory().setStack(0, sword);
+        // 0: Main Weapon
+        net.minecraft.world.item.Item mainWeaponItem = getSwordItem(swordMat);
+        EnchData[] weaponEnchants = new EnchData[] { new EnchData(Enchantments.SHARPNESS, 5) };
+
+
+        ItemStack mainWeapon = new ItemStack(mainWeaponItem);
+        if (bClass == ArmyConfig.BotClass.CRYSTAL) {
+            // MUST HAVE KNOCKBACK I
+            if (enchantSword) {
+                weaponEnchants = new EnchData[] { new EnchData(Enchantments.SHARPNESS, 5), new EnchData(Enchantments.KNOCKBACK, 1) };
+            } else {
+                weaponEnchants = new EnchData[] { new EnchData(Enchantments.KNOCKBACK, 1) };
+            }
+            addEnchants(mainWeapon, registry, weaponEnchants);
+        } else if (enchantSword || mainWeaponItem != getSwordItem(swordMat)) {
+            addEnchants(mainWeapon, registry, weaponEnchants);
+        }
+        bot.getInventory().setItem(0, mainWeapon);
 
         // 1: Gapples
-        bot.getInventory().setStack(1, new ItemStack(Items.GOLDEN_APPLE, 64));
+        bot.getInventory().setItem(1, new ItemStack(Items.GOLDEN_APPLE, 64));
 
         // 2: Wind Charges
-        bot.getInventory().setStack(2, new ItemStack(Items.WIND_CHARGE, 64));
+        bot.getInventory().setItem(2, new ItemStack(Items.WIND_CHARGE, 64));
 
         // 3: Pickaxe
         ItemStack pick = new ItemStack(Items.DIAMOND_PICKAXE);
@@ -355,57 +278,148 @@ public class ArmyAI {
                 new EnchData(Enchantments.UNBREAKING, 3), new EnchData(Enchantments.MENDING, 1),
                 new EnchData(Enchantments.EFFICIENCY, 5), new EnchData(Enchantments.SILK_TOUCH, 1)
         });
-        bot.getInventory().setStack(3, pick);
+        bot.getInventory().setItem(3, pick);
 
-        // 4: Axe
-        ItemStack axe = new ItemStack(Items.DIAMOND_AXE);
-        addEnchants(axe, registry, new EnchData[] {
-                new EnchData(Enchantments.SHARPNESS, 5), new EnchData(Enchantments.UNBREAKING, 3),
-                new EnchData(Enchantments.MENDING, 1)
-        });
-        bot.getInventory().setStack(4, axe);
+        // 4: Axe / Mace
+        if (bClass == ArmyConfig.BotClass.GROUND_MACE || bClass == ArmyConfig.BotClass.ELYTRA_MACE) {
+            ItemStack mace = new ItemStack(Items.MACE);
+            addEnchants(mace, registry, new EnchData[] {
+                    new EnchData(Enchantments.DENSITY, 3), new EnchData(Enchantments.UNBREAKING, 3)
+            });
+            bot.getInventory().setItem(4, mace);
+        } else {
+            ItemStack axe = new ItemStack(Items.DIAMOND_AXE);
+            addEnchants(axe, registry, new EnchData[] {
+                    new EnchData(Enchantments.SHARPNESS, 5), new EnchData(Enchantments.UNBREAKING, 3),
+                    new EnchData(Enchantments.MENDING, 1)
+            });
+            bot.getInventory().setItem(4, axe);
+        }
 
         // 5: Ender Pearls (For Escape)
-        bot.getInventory().setStack(5, new ItemStack(Items.ENDER_PEARL, 16));
+        bot.getInventory().setItem(5, new ItemStack(Items.ENDER_PEARL, 16));
 
         // 8: Obsidian (For Block Boost)
-        bot.getInventory().setStack(8, new ItemStack(Items.OBSIDIAN, 64));
+        bot.getInventory().setItem(8, new ItemStack(Items.OBSIDIAN, 64));
 
         // Inventory Extras
-        bot.getInventory().setStack(9, createPotion(Potions.STRONG_SWIFTNESS, 3));
-        bot.getInventory().setStack(10, createPotion(Potions.STRONG_STRENGTH, 3));
-        bot.getInventory().setStack(13, new ItemStack(Items.TOTEM_OF_UNDYING, 1));
-        bot.getInventory().setStack(14, new ItemStack(Items.WATER_BUCKET, 1));
-        bot.getInventory().setStack(15, new ItemStack(Items.COBWEB, 64));
-        bot.getInventory().setStack(16, new ItemStack(Items.END_CRYSTAL, 64));
+        bot.getInventory().setItem(13, new ItemStack(Items.TOTEM_OF_UNDYING, 64));
+        bot.getInventory().setItem(14, new ItemStack(Items.WATER_BUCKET, 1));
+        bot.getInventory().setItem(15, new ItemStack(Items.COBWEB, 64));
+
+        if (bClass == ArmyConfig.BotClass.CRYSTAL) {
+            bot.getInventory().setItem(7, new ItemStack(Items.END_CRYSTAL, 64));
+        } else if (bClass == ArmyConfig.BotClass.SWORD) {
+            bot.getInventory().setItem(6, createPotion(Potions.STRONG_SWIFTNESS, 64));
+            bot.getInventory().setItem(7, createPotion(Potions.STRONG_STRENGTH, 64));
+        } else if (bClass == ArmyConfig.BotClass.ELYTRA_MACE) {
+            bot.getInventory().setItem(6, new ItemStack(Items.FIREWORK_ROCKET, 64));
+            // Keep chestplate equipped normally. Put Elytra in inventory to be swapped dynamically.
+            ItemStack elytra = new ItemStack(Items.ELYTRA);
+            addEnchants(elytra, registry, new EnchData[] { new EnchData(Enchantments.UNBREAKING, 3), new EnchData(Enchantments.MENDING, 1) });
+            bot.getInventory().setItem(9, elytra);
+        } else if (bClass == ArmyConfig.BotClass.MINECART) {
+            ItemStack flameBow = new ItemStack(Items.BOW);
+            addEnchants(flameBow, registry, new EnchData[] { 
+                new EnchData(Enchantments.FLAME, 1), 
+                new EnchData(Enchantments.INFINITY, 1),
+                new EnchData(Enchantments.POWER, 5)
+            });
+            bot.getInventory().setItem(6, flameBow);
+            bot.getInventory().setItem(7, new ItemStack(Items.TNT_MINECART, 64)); // Hotbar stack
+            bot.getInventory().setItem(8, new ItemStack(Items.RAIL, 64)); // Hotbar stack
+            bot.getInventory().setItem(3, new ItemStack(Items.COBBLESTONE, 64)); // Blocks in hotbar
+            bot.getInventory().setItem(16, new ItemStack(Items.ARROW, 1)); // Give arrow for infinity
+            
+            // Backup stacks in main inventory so they rarely run out
+            bot.getInventory().setItem(9, new ItemStack(Items.TNT_MINECART, 64));
+            bot.getInventory().setItem(10, new ItemStack(Items.TNT_MINECART, 64));
+            bot.getInventory().setItem(11, new ItemStack(Items.TNT_MINECART, 64));
+            bot.getInventory().setItem(12, new ItemStack(Items.RAIL, 64));
+        }
 
         setSelectedSlot(bot, 0);
     }
 
-    record EnchData(RegistryKey<Enchantment> key, int level) {}
+    record EnchData(ResourceKey<Enchantment> key, int level) {}
 
     private static void addEnchants(ItemStack stack, Registry<Enchantment> registry, EnchData[] enchants) {
-        ItemEnchantmentsComponent existing = stack.getOrDefault(DataComponentTypes.ENCHANTMENTS, ItemEnchantmentsComponent.DEFAULT);
-        ItemEnchantmentsComponent.Builder builder = new ItemEnchantmentsComponent.Builder(existing);
+        ItemEnchantments existing = stack.getOrDefault(DataComponents.ENCHANTMENTS, ItemEnchantments.EMPTY);
+        ItemEnchantments.Mutable builder = new ItemEnchantments.Mutable(existing);
         for (EnchData data : enchants) {
-            RegistryEntry<Enchantment> entry = registry.getOrThrow(data.key);
-            builder.add(entry, data.level);
+            Holder<Enchantment> entry = registry.getOrThrow(data.key);
+            builder.set(entry, data.level);
         }
-        stack.set(DataComponentTypes.ENCHANTMENTS, builder.build());
+        stack.set(DataComponents.ENCHANTMENTS, builder.toImmutable());
     }
 
-    private static ItemStack createPotion(RegistryEntry<net.minecraft.potion.Potion> potionEntry, int count) {
+    private static ItemStack createPotion(Holder<net.minecraft.world.item.alchemy.Potion> potionEntry, int count) {
         ItemStack potion = new ItemStack(Items.SPLASH_POTION, count);
-        potion.set(DataComponentTypes.POTION_CONTENTS, new PotionContentsComponent(potionEntry));
+        potion.set(DataComponents.POTION_CONTENTS, new PotionContents(potionEntry));
         return potion;
     }
 
-    private static void setSelectedSlot(ServerPlayerEntity bot, int slot) {
+    public static void setSelectedSlot(ServerPlayer bot, int slot) {
         bot.getInventory().setSelectedSlot(slot);
-        bot.currentScreenHandler.sendContentUpdates();
     }
 
-    private static int getSelectedSlot(ServerPlayerEntity bot) {
+    public static int getSelectedSlot(ServerPlayer bot) {
         return bot.getInventory().getSelectedSlot();
+    }
+
+    private static Item getArmorItem(String material, EquipmentSlot slot) {
+        if (material == null) material = "diamond";
+        material = material.toLowerCase();
+        switch (slot) {
+            case HEAD:
+                return switch(material) {
+                    case "netherite" -> Items.NETHERITE_HELMET;
+                    case "iron" -> Items.IRON_HELMET;
+                    case "gold" -> Items.GOLDEN_HELMET;
+                    case "leather" -> Items.LEATHER_HELMET;
+                    case "chainmail" -> Items.CHAINMAIL_HELMET;
+                    default -> Items.DIAMOND_HELMET;
+                };
+            case CHEST:
+                return switch(material) {
+                    case "netherite" -> Items.NETHERITE_CHESTPLATE;
+                    case "iron" -> Items.IRON_CHESTPLATE;
+                    case "gold" -> Items.GOLDEN_CHESTPLATE;
+                    case "leather" -> Items.LEATHER_CHESTPLATE;
+                    case "chainmail" -> Items.CHAINMAIL_CHESTPLATE;
+                    default -> Items.DIAMOND_CHESTPLATE;
+                };
+            case LEGS:
+                return switch(material) {
+                    case "netherite" -> Items.NETHERITE_LEGGINGS;
+                    case "iron" -> Items.IRON_LEGGINGS;
+                    case "gold" -> Items.GOLDEN_LEGGINGS;
+                    case "leather" -> Items.LEATHER_LEGGINGS;
+                    case "chainmail" -> Items.CHAINMAIL_LEGGINGS;
+                    default -> Items.DIAMOND_LEGGINGS;
+                };
+            case FEET:
+                return switch(material) {
+                    case "netherite" -> Items.NETHERITE_BOOTS;
+                    case "iron" -> Items.IRON_BOOTS;
+                    case "gold" -> Items.GOLDEN_BOOTS;
+                    case "leather" -> Items.LEATHER_BOOTS;
+                    case "chainmail" -> Items.CHAINMAIL_BOOTS;
+                    default -> Items.DIAMOND_BOOTS;
+                };
+            default: return Items.DIAMOND_HELMET;
+        }
+    }
+
+    private static Item getSwordItem(String material) {
+        if (material == null) material = "diamond";
+        return switch(material.toLowerCase()) {
+            case "netherite" -> Items.NETHERITE_SWORD;
+            case "iron" -> Items.IRON_SWORD;
+            case "gold" -> Items.GOLDEN_SWORD;
+            case "stone" -> Items.STONE_SWORD;
+            case "wooden" -> Items.WOODEN_SWORD;
+            default -> Items.DIAMOND_SWORD;
+        };
     }
 }

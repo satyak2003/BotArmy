@@ -11,6 +11,7 @@ public class Godeyearmy implements ModInitializer {
 	@Override
 	public void onInitialize() {
 		LOGGER.info("Initializing Army Mod...");
+		com.godeyearmy.config.ArmyConfigManager.load(); // Load config
 		ArmyCommands.register(); // Register our commands
 	}
 }

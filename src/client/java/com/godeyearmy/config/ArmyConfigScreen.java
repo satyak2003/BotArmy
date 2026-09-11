@@ -1,0 +1,140 @@
+package com.godeyearmy.config;
+
+import me.shedaniel.clothconfig2.api.ConfigBuilder;
+import me.shedaniel.clothconfig2.api.ConfigCategory;
+import me.shedaniel.clothconfig2.api.ConfigEntryBuilder;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+
+import java.util.List;
+
+public class ArmyConfigScreen {
+    public static Screen create(Screen parent) {
+        ArmyConfig config = ArmyConfigManager.getConfig();
+
+        ConfigBuilder builder = ConfigBuilder.create()
+                .setParentScreen(parent)
+                .setTitle(Component.literal("Bot Army Configuration"));
+
+        builder.setSavingRunnable(ArmyConfigManager::save);
+
+        ConfigEntryBuilder entryBuilder = builder.entryBuilder();
+
+        ConfigCategory general = builder.getOrCreateCategory(Component.literal("General"));
+        
+        var diffEntry = entryBuilder.startEnumSelector(Component.literal("Global Difficulty"), ArmyConfig.Difficulty.class, config.currentDifficulty)
+                .setDefaultValue(ArmyConfig.Difficulty.MEDIUM)
+                .setSaveConsumer(newValue -> config.currentDifficulty = newValue)
+                .build();
+
+        general.addEntry(new ModelRenderEntry(config, diffEntry::getValue, null, null, null, null, null));
+        general.addEntry(diffEntry);
+
+        ConfigCategory custom = builder.getOrCreateCategory(Component.literal("Custom Difficulty Settings"));
+
+        var helmetEntry = entryBuilder.startStringDropdownMenu(Component.literal("Helmet Material"), config.customSettings.helmetMaterial)
+                .setSelections(List.of("diamond", "netherite", "iron", "gold", "leather", "chainmail"))
+                .setDefaultValue("diamond")
+                .setSaveConsumer(newValue -> config.customSettings.helmetMaterial = newValue)
+                .build();
+
+        var chestplateEntry = entryBuilder.startStringDropdownMenu(Component.literal("Chestplate Material"), config.customSettings.chestplateMaterial)
+                .setSelections(List.of("diamond", "netherite", "iron", "gold", "leather", "chainmail"))
+                .setDefaultValue("diamond")
+                .setSaveConsumer(newValue -> config.customSettings.chestplateMaterial = newValue)
+                .build();
+
+        var leggingsEntry = entryBuilder.startStringDropdownMenu(Component.literal("Leggings Material"), config.customSettings.leggingsMaterial)
+                .setSelections(List.of("diamond", "netherite", "iron", "gold", "leather", "chainmail"))
+                .setDefaultValue("diamond")
+                .setSaveConsumer(newValue -> config.customSettings.leggingsMaterial = newValue)
+                .build();
+
+        var bootsEntry = entryBuilder.startStringDropdownMenu(Component.literal("Boots Material"), config.customSettings.bootsMaterial)
+                .setSelections(List.of("diamond", "netherite", "iron", "gold", "leather", "chainmail"))
+                .setDefaultValue("diamond")
+                .setSaveConsumer(newValue -> config.customSettings.bootsMaterial = newValue)
+                .build();
+
+        var swordEntry = entryBuilder.startStringDropdownMenu(Component.literal("Sword Material"), config.customSettings.swordMaterial)
+                .setSelections(List.of("diamond", "netherite", "iron", "gold", "wooden", "stone"))
+                .setDefaultValue("diamond")
+                .setSaveConsumer(newValue -> config.customSettings.swordMaterial = newValue)
+                .build();
+
+        custom.addEntry(new ModelRenderEntry(config, () -> ArmyConfig.Difficulty.CUSTOM, helmetEntry::getValue, chestplateEntry::getValue, leggingsEntry::getValue, bootsEntry::getValue, swordEntry::getValue));
+        
+        custom.addEntry(helmetEntry);
+        custom.addEntry(chestplateEntry);
+        custom.addEntry(leggingsEntry);
+        custom.addEntry(bootsEntry);
+        custom.addEntry(swordEntry);
+
+        custom.addEntry(entryBuilder.startBooleanToggle(Component.literal("Prot 4 Armor"), config.customSettings.prot4)
+                .setDefaultValue(true)
+                .setSaveConsumer(newValue -> config.customSettings.prot4 = newValue)
+                .build());
+
+        custom.addEntry(entryBuilder.startBooleanToggle(Component.literal("Unbreaking 3 Armor"), config.customSettings.unbreaking3)
+                .setDefaultValue(true)
+                .setSaveConsumer(newValue -> config.customSettings.unbreaking3 = newValue)
+                .build());
+
+        custom.addEntry(entryBuilder.startBooleanToggle(Component.literal("Sharpness 5 Sword"), config.customSettings.sharp5)
+                .setDefaultValue(true)
+                .setSaveConsumer(newValue -> config.customSettings.sharp5 = newValue)
+                .build());
+
+        custom.addEntry(entryBuilder.startBooleanToggle(Component.literal("Random Prot (Easy Mode)"), config.customSettings.randomProt)
+                .setDefaultValue(false)
+                .setSaveConsumer(newValue -> config.customSettings.randomProt = newValue)
+                .build());
+
+        ConfigCategory classes = builder.getOrCreateCategory(Component.literal("PvP Classes"));
+
+        classes.addEntry(entryBuilder.startBooleanToggle(Component.literal("Enable Single Class Mode"), config.classSettings.enableSingleClassMode)
+                .setDefaultValue(false)
+                .setSaveConsumer(newValue -> config.classSettings.enableSingleClassMode = newValue)
+                .build());
+
+        classes.addEntry(entryBuilder.startEnumSelector(Component.literal("Single Class Type"), ArmyConfig.BotClass.class, config.classSettings.singleClassType)
+                .setDefaultValue(ArmyConfig.BotClass.SWORD)
+                .setSaveConsumer(newValue -> config.classSettings.singleClassType = newValue)
+                .build());
+
+        classes.addEntry(entryBuilder.startBooleanToggle(Component.literal("Enable Custom Class Counts"), config.classSettings.enableCustomClasses)
+                .setDefaultValue(false)
+                .setSaveConsumer(newValue -> config.classSettings.enableCustomClasses = newValue)
+                .build());
+
+        classes.addEntry(entryBuilder.startIntField(Component.literal("Classic Bots"), config.classSettings.classicCount)
+                .setDefaultValue(0).setMin(0)
+                .setSaveConsumer(newValue -> config.classSettings.classicCount = newValue).build());
+
+        classes.addEntry(entryBuilder.startIntField(Component.literal("Sword Bots"), config.classSettings.swordCount)
+                .setDefaultValue(0).setMin(0)
+                .setSaveConsumer(newValue -> config.classSettings.swordCount = newValue).build());
+
+        classes.addEntry(entryBuilder.startIntField(Component.literal("Axe Bots"), config.classSettings.axeCount)
+                .setDefaultValue(0).setMin(0)
+                .setSaveConsumer(newValue -> config.classSettings.axeCount = newValue).build());
+
+        classes.addEntry(entryBuilder.startIntField(Component.literal("Crystal Bots"), config.classSettings.crystalCount)
+                .setDefaultValue(0).setMin(0)
+                .setSaveConsumer(newValue -> config.classSettings.crystalCount = newValue).build());
+
+        classes.addEntry(entryBuilder.startIntField(Component.literal("Ground Mace Bots (Max 1)"), config.classSettings.groundMaceCount)
+                .setDefaultValue(0).setMin(0).setMax(1)
+                .setSaveConsumer(newValue -> config.classSettings.groundMaceCount = newValue).build());
+
+        classes.addEntry(entryBuilder.startIntField(Component.literal("Elytra Mace Bots (Max 1)"), config.classSettings.elytraMaceCount)
+                .setDefaultValue(0).setMin(0).setMax(1)
+                .setSaveConsumer(newValue -> config.classSettings.elytraMaceCount = newValue).build());
+
+        classes.addEntry(entryBuilder.startIntField(Component.literal("Minecart Bots (Max 1)"), config.classSettings.minecartCount)
+                .setDefaultValue(0).setMin(0).setMax(1)
+                .setSaveConsumer(newValue -> config.classSettings.minecartCount = newValue).build());
+
+        return builder.build();
+    }
+}

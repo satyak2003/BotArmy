@@ -3,15 +3,24 @@ package com.godeyearmy;
 import com.godeyearmy.ai.ArmyAI;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
-import net.minecraft.command.argument.EntityArgumentType;
-import net.minecraft.entity.Entity;
+import net.minecraft.commands.arguments.EntityArgument;
+import net.minecraft.commands.arguments.coordinates.Vec3Argument;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.text.Text;
+import net.minecraft.network.chat.Component;
 
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.stream.Collectors;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.arguments.BoolArgumentType;
+import com.godeyearmy.config.ArmyConfigManager;
+import com.godeyearmy.config.ArmyConfig;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -21,7 +30,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import static net.minecraft.server.command.CommandManager.*;
+import static net.minecraft.commands.Commands.*;
 
 public class ArmyCommands {
 
@@ -53,6 +62,110 @@ public class ArmyCommands {
                                         MinecraftServer server = ctx.getSource().getServer();
                                         Random rand = new Random();
 
+                                        ArmyConfig config = ArmyConfigManager.getConfig();
+                                        ArmyConfig.Difficulty diff = config.currentDifficulty;
+
+                                        // --- CUSTOM CLASS SELECTION LOGIC ---
+                                        java.util.List<ArmyConfig.BotClass> selectedClasses = new java.util.ArrayList<>();
+                                        
+                                        if (config.currentDifficulty == ArmyConfig.Difficulty.CUSTOM) {
+                                            if (config.classSettings.enableSingleClassMode || config.classSettings.enableCustomClasses) {
+                                                ctx.getSource().sendSuccess(() -> Component.literal("§e[Reminder] Using Custom Classes! Bots will equip your Custom Difficulty armor/weapons. Be sure to configure them!"), false);
+                                            }
+                                            if (config.classSettings.enableSingleClassMode) {
+                                                ArmyConfig.BotClass sc = config.classSettings.singleClassType;
+                                                for (int i = 0; i < targetCount; i++) {
+                                                    selectedClasses.add(sc);
+                                                }
+                                            } else if (config.classSettings.enableCustomClasses) {
+                                                if (config.classSettings.crystalCount > 0) {
+                                                    ctx.getSource().sendSuccess(() -> Component.literal("Crystal bots cannot be mixed. Forcing all to Crystal!"), false);
+                                                    for (int i = 0; i < targetCount; i++) selectedClasses.add(ArmyConfig.BotClass.CRYSTAL);
+                                                } else {
+                                                    int reqMace = config.classSettings.groundMaceCount + config.classSettings.elytraMaceCount;
+                                                    int reqMinecart = config.classSettings.minecartCount;
+                                                    
+                                                    if (reqMace > 0 || reqMinecart > 0) {
+                                                        if (targetCount < 5) {
+                                                            targetCount = 5;
+                                                            ctx.getSource().sendSuccess(() -> Component.literal("Forced army size to 5 to accommodate advanced classes."), false);
+                                                        }
+                                                    }
+                                                    
+                                                    for (int i=0; i<config.classSettings.classicCount; i++) selectedClasses.add(ArmyConfig.BotClass.CLASSIC);
+                                                    for (int i=0; i<config.classSettings.swordCount; i++) selectedClasses.add(ArmyConfig.BotClass.SWORD);
+                                                    for (int i=0; i<config.classSettings.axeCount; i++) selectedClasses.add(ArmyConfig.BotClass.AXE);
+                                                    if (config.classSettings.groundMaceCount > 0) selectedClasses.add(ArmyConfig.BotClass.GROUND_MACE);
+                                                    if (config.classSettings.elytraMaceCount > 0) selectedClasses.add(ArmyConfig.BotClass.ELYTRA_MACE);
+                                                    if (config.classSettings.minecartCount > 0) selectedClasses.add(ArmyConfig.BotClass.MINECART);
+
+                                                    targetCount = Math.max(targetCount, selectedClasses.size());
+                                                    java.util.Collections.shuffle(selectedClasses, rand);
+
+                                                    ArmyConfig.BotClass[] unrestricted = {ArmyConfig.BotClass.CLASSIC, ArmyConfig.BotClass.SWORD, ArmyConfig.BotClass.AXE};
+                                                    while (selectedClasses.size() < targetCount) {
+                                                        selectedClasses.add(unrestricted[rand.nextInt(unrestricted.length)]);
+                                                    }
+                                                }
+                                            } else {
+                                                while (selectedClasses.size() < targetCount) {
+                                                    selectedClasses.add(ArmyConfig.BotClass.CLASSIC);
+                                                }
+                                            }
+                                        } else {
+                                            switch (config.currentDifficulty) {
+                                                case NOOB:
+                                                    for (int i=0; i<targetCount; i++) selectedClasses.add(ArmyConfig.BotClass.CLASSIC);
+                                                    break;
+                                                case EASY:
+                                                    for (int i=0; i<targetCount; i++) {
+                                                        selectedClasses.add(i % 2 == 0 ? ArmyConfig.BotClass.CLASSIC : ArmyConfig.BotClass.SWORD);
+                                                    }
+                                                    break;
+                                                case MEDIUM:
+                                                    if (targetCount < 5) {
+                                                        targetCount = 5;
+                                                        ctx.getSource().sendSuccess(() -> Component.literal("Medium difficulty requires at least 5 bots! Forcing size to 5."), false);
+                                                    }
+                                                    ArmyConfig.BotClass[] medClasses = {ArmyConfig.BotClass.CLASSIC, ArmyConfig.BotClass.SWORD, ArmyConfig.BotClass.AXE};
+                                                    for (int i=0; i<targetCount; i++) selectedClasses.add(medClasses[i % medClasses.length]);
+                                                    break;
+                                                case HARD:
+                                                    int hardSpecialCount = targetCount / 10;
+                                                    for (int i=0; i<hardSpecialCount; i++) selectedClasses.add(ArmyConfig.BotClass.GROUND_MACE);
+                                                    for (int i=0; i<hardSpecialCount; i++) selectedClasses.add(ArmyConfig.BotClass.MINECART);
+                                                    
+                                                    ArmyConfig.BotClass[] hardFiller = {ArmyConfig.BotClass.SWORD, ArmyConfig.BotClass.AXE};
+                                                    while (selectedClasses.size() < targetCount) {
+                                                        selectedClasses.add(hardFiller[rand.nextInt(hardFiller.length)]);
+                                                    }
+                                                    java.util.Collections.shuffle(selectedClasses, rand);
+                                                    break;
+                                                case ANUBIS:
+                                                    if (targetCount < 5) {
+                                                        targetCount = 5;
+                                                        ctx.getSource().sendSuccess(() -> Component.literal("Anubis difficulty requires at least 5 bots! Forcing size to 5."), false);
+                                                    }
+                                                    int anubisSpecialCount = (targetCount + 5) / 10;
+                                                    
+                                                    for (int i=0; i<anubisSpecialCount; i++) selectedClasses.add(ArmyConfig.BotClass.GROUND_MACE);
+                                                    for (int i=0; i<anubisSpecialCount; i++) selectedClasses.add(ArmyConfig.BotClass.MINECART);
+                                                    for (int i=0; i<anubisSpecialCount; i++) selectedClasses.add(ArmyConfig.BotClass.ELYTRA_MACE);
+                                                    
+                                                    ArmyConfig.BotClass[] anubisFiller = {ArmyConfig.BotClass.SWORD, ArmyConfig.BotClass.AXE};
+                                                    while (selectedClasses.size() < targetCount) {
+                                                        selectedClasses.add(anubisFiller[rand.nextInt(anubisFiller.length)]);
+                                                    }
+                                                    java.util.Collections.shuffle(selectedClasses, rand);
+                                                    break;
+                                                case CUSTOM:
+                                                    for (int i=0; i<targetCount; i++) selectedClasses.add(ArmyConfig.BotClass.CLASSIC);
+                                                    break;
+                                            }
+                                        }
+
+                                        int hardNetheriteCount = 1 + rand.nextInt(3);
+
                                         int spawned = 0;
                                         int attempts = 0;
 
@@ -68,25 +181,75 @@ public class ArmyCommands {
                                             name = name.trim();
 
                                             // 2. Check Uniqueness
-                                            // If player is online OR we already queued this name...
-                                            if (server.getPlayerManager().getPlayer(name) != null || usedInBatch.contains(name)) {
-                                                // If we are struggling to find names (many attempts), force a number suffix
+                                            if (server.getPlayerList().getPlayerByName(name) != null || usedInBatch.contains(name)) {
                                                 if (attempts > targetCount * 2) {
                                                     name = name + "_" + rand.nextInt(1000);
                                                 } else {
-                                                    continue; // Try again for a clean name
+                                                    continue;
                                                 }
                                             }
 
                                             // 3. Execute
                                             usedInBatch.add(name);
+                                            ArmyConfig.BotClass assignedClass = selectedClasses.get(spawned);
+                                            ArmyAI.pendingBotClasses.put(name, assignedClass);
+
+                                            String helmetMat = "diamond";
+                                            String chestplateMat = "diamond";
+                                            String leggingsMat = "diamond";
+                                            String bootsMat = "diamond";
+                                            String swordMat = "diamond";
+                                            boolean maxEnchantArmor = false;
+                                            boolean randomProt = false;
+                                            boolean enchantSword = false;
+
+                                            switch (diff) {
+                                                case NOOB:
+                                                    break;
+                                                case EASY:
+                                                    randomProt = true;
+                                                    break;
+                                                case MEDIUM:
+                                                    if (spawned == 0) {
+                                                        helmetMat = chestplateMat = leggingsMat = bootsMat = "netherite";
+                                                    }
+                                                    maxEnchantArmor = true;
+                                                    enchantSword = true;
+                                                    break;
+                                                case HARD:
+                                                    if (spawned < hardNetheriteCount) {
+                                                        helmetMat = chestplateMat = leggingsMat = bootsMat = "netherite";
+                                                    }
+                                                    maxEnchantArmor = true;
+                                                    enchantSword = true;
+                                                    break;
+                                                case ANUBIS:
+                                                    helmetMat = chestplateMat = leggingsMat = bootsMat = swordMat = "netherite";
+                                                    maxEnchantArmor = true;
+                                                    enchantSword = true;
+                                                    break;
+                                                case CUSTOM:
+                                                    helmetMat = config.customSettings.helmetMaterial;
+                                                    chestplateMat = config.customSettings.chestplateMaterial;
+                                                    leggingsMat = config.customSettings.leggingsMaterial;
+                                                    bootsMat = config.customSettings.bootsMaterial;
+                                                    swordMat = config.customSettings.swordMaterial;
+                                                    maxEnchantArmor = config.customSettings.prot4;
+                                                    randomProt = config.customSettings.randomProt;
+                                                    enchantSword = config.customSettings.sharp5;
+                                                    break;
+                                            }
+
+                                            ArmyAI.pendingGear.put(name, new ArmyAI.BotGearConfig(helmetMat, chestplateMat, leggingsMat, bootsMat, swordMat, maxEnchantArmor, randomProt, enchantSword));
+                                            
                                             String cmd = String.format("player %s spawn at ~ ~ ~", name);
-                                            server.getCommandManager().parseAndExecute(ctx.getSource(), cmd);
+                                            server.getCommands().performPrefixedCommand(ctx.getSource(), cmd);
+
                                             spawned++;
                                         }
 
                                         int finalSpawned = spawned;
-                                        ctx.getSource().sendFeedback(() -> Text.literal("Spawned " + finalSpawned + " Bots."), true);
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Spawned " + finalSpawned + " Bots. Difficulty: " + diff), true);
                                         return 1;
                                     })
                             )
@@ -96,37 +259,232 @@ public class ArmyCommands {
                             .then(literal("idle")
                                     .executes(ctx -> {
                                         ArmyAI.botStates.replaceAll((k, v) -> ArmyAI.State.IDLE);
-                                        ctx.getSource().sendFeedback(() -> Text.literal("Army state: IDLE"), true);
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Army state: IDLE"), true);
                                         return 1;
                                     })
                             )
                             .then(literal("patrol")
                                     .executes(ctx -> {
                                         ArmyAI.botStates.replaceAll((k, v) -> ArmyAI.State.PATROL);
-                                        ctx.getSource().sendFeedback(() -> Text.literal("Army state: PATROL"), true);
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Army state: PATROL"), true);
                                         return 1;
                                     })
                             )
                     )
                     .then(literal("attack")
-                            .then(argument("target", EntityArgumentType.player())
+                            .then(argument("target", EntityArgument.player())
                                     .executes(ctx -> {
-                                        Entity target = EntityArgumentType.getEntity(ctx, "target");
+                                        Entity target = EntityArgument.getEntity(ctx, "target");
                                         if (target == null) return 0;
-                                        ArmyAI.targetUUID = target.getUuid();
+                                        java.util.List<ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
+                                        for (ServerPlayer b : bots) {
+                                            ArmyAI.botTargets.put(b.getUUID(), target.getUUID());
+                                        }
                                         ArmyAI.botStates.replaceAll((k, v) -> ArmyAI.State.ATTACK);
-                                        ctx.getSource().sendFeedback(() -> Text.literal("Army engaging: " + target.getName().getString()), true);
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Army engaging: " + target.getName().getString()), true);
                                         return 1;
                                     })
                             )
                     )
                     .then(literal("stop")
                             .executes(ctx -> {
-                                ArmyAI.targetUUID = null;
+                                ArmyAI.botTargets.clear();
                                 ArmyAI.botStates.replaceAll((k, v) -> ArmyAI.State.IDLE);
-                                ctx.getSource().sendFeedback(() -> Text.literal("Army Stopped."), true);
+                                ctx.getSource().sendSuccess(() -> Component.literal("Army Stopped."), true);
                                 return 1;
                             })
+                    )
+                    .then(literal("tp")
+                            .then(literal("all")
+                                    .then(argument("pos", Vec3Argument.vec3())
+                                            .executes(ctx -> {
+                                                Vec3 pos = Vec3Argument.getVec3(ctx, "pos");
+                                                java.util.List<ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
+                                                for (ServerPlayer bot : bots) {
+                                                    String cmd = String.format("tp %s %f %f %f", bot.getName().getString(), pos.x, pos.y, pos.z);
+                                                    ctx.getSource().getServer().getCommands().performPrefixedCommand(ctx.getSource(), cmd);
+                                                }
+                                                ctx.getSource().sendSuccess(() -> Component.literal("Teleported all bots."), true);
+                                                return 1;
+                                            })
+                                    )
+                            )
+                            .then(literal("count")
+                                    .then(argument("amount", IntegerArgumentType.integer(1))
+                                            .then(argument("pos", Vec3Argument.vec3())
+                                                    .executes(ctx -> {
+                                                        int amount = IntegerArgumentType.getInteger(ctx, "amount");
+                                                        Vec3 pos = Vec3Argument.getVec3(ctx, "pos");
+                                                        java.util.List<ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
+                                                        int teleported = 0;
+                                                        for (int i = 0; i < Math.min(amount, bots.size()); i++) {
+                                                            ServerPlayer bot = bots.get(i);
+                                                            String cmd = String.format("tp %s %f %f %f", bot.getName().getString(), pos.x, pos.y, pos.z);
+                                                            ctx.getSource().getServer().getCommands().performPrefixedCommand(ctx.getSource(), cmd);
+                                                            teleported++;
+                                                        }
+                                                        int finalTeleported = teleported;
+                                                        ctx.getSource().sendSuccess(() -> Component.literal("Teleported " + finalTeleported + " bots."), true);
+                                                        return 1;
+                                                    })
+                                            )
+                                    )
+                            )
+                            .then(literal("bot")
+                                    .then(argument("name", StringArgumentType.word())
+                                            .then(argument("pos", Vec3Argument.vec3())
+                                                    .executes(ctx -> {
+                                                        String name = StringArgumentType.getString(ctx, "name");
+                                                        Vec3 pos = Vec3Argument.getVec3(ctx, "pos");
+                                                        ServerPlayer bot = ctx.getSource().getServer().getPlayerList().getPlayerByName(name);
+                                                        if (bot != null && ArmyAI.botStates.containsKey(bot.getUUID())) {
+                                                            String cmd = String.format("tp %s %f %f %f", bot.getName().getString(), pos.x, pos.y, pos.z);
+                                                            ctx.getSource().getServer().getCommands().performPrefixedCommand(ctx.getSource(), cmd);
+                                                            ctx.getSource().sendSuccess(() -> Component.literal("Teleported " + name + "."), true);
+                                                        } else {
+                                                            ctx.getSource().sendFailure(Component.literal("Bot not found or is not part of the army."));
+                                                        }
+                                                        return 1;
+                                                    })
+                                            )
+                                    )
+                            )
+                    )
+                    .then(literal("kill")
+                            .then(literal("all")
+                                    .executes(ctx -> {
+                                        java.util.List<ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
+                                        for (ServerPlayer bot : bots) {
+                                            String cmd = String.format("player %s kill", bot.getName().getString());
+                                            ctx.getSource().getServer().getCommands().performPrefixedCommand(ctx.getSource(), cmd);
+                                        }
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Killed all bots."), true);
+                                        return 1;
+                                    })
+                            )
+                            .then(literal("count")
+                                    .then(argument("amount", IntegerArgumentType.integer(1))
+                                            .executes(ctx -> {
+                                                int amount = IntegerArgumentType.getInteger(ctx, "amount");
+                                                java.util.List<ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
+                                                int killed = 0;
+                                                for (int i = 0; i < Math.min(amount, bots.size()); i++) {
+                                                    ServerPlayer bot = bots.get(i);
+                                                    String cmd = String.format("player %s kill", bot.getName().getString());
+                                                    ctx.getSource().getServer().getCommands().performPrefixedCommand(ctx.getSource(), cmd);
+                                                    killed++;
+                                                }
+                                                int finalKilled = killed;
+                                                ctx.getSource().sendSuccess(() -> Component.literal("Killed " + finalKilled + " bots."), true);
+                                                return 1;
+                                            })
+                                    )
+                            )
+                            .then(literal("diamond")
+                                    .executes(ctx -> {
+                                        java.util.List<ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
+                                        int killed = 0;
+                                        for (ServerPlayer bot : bots) {
+                                            if (bot.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.CHEST).is(net.minecraft.world.item.Items.DIAMOND_CHESTPLATE)) {
+                                                String cmd = String.format("player %s kill", bot.getName().getString());
+                                                ctx.getSource().getServer().getCommands().performPrefixedCommand(ctx.getSource(), cmd);
+                                                killed++;
+                                            }
+                                        }
+                                        int finalKilled = killed;
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Killed " + finalKilled + " diamond bots."), true);
+                                        return 1;
+                                    })
+                            )
+                            .then(literal("netherite")
+                                    .executes(ctx -> {
+                                        java.util.List<ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
+                                        int killed = 0;
+                                        for (ServerPlayer bot : bots) {
+                                            if (bot.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.CHEST).is(net.minecraft.world.item.Items.NETHERITE_CHESTPLATE)) {
+                                                String cmd = String.format("player %s kill", bot.getName().getString());
+                                                ctx.getSource().getServer().getCommands().performPrefixedCommand(ctx.getSource(), cmd);
+                                                killed++;
+                                            }
+                                        }
+                                        int finalKilled = killed;
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Killed " + finalKilled + " netherite bots."), true);
+                                        return 1;
+                                    })
+                            )
+                    )
+                    .then(literal("config")
+                            .then(literal("difficulty")
+                                    .then(argument("level", StringArgumentType.word())
+                                            .executes(ctx -> {
+                                                String level = StringArgumentType.getString(ctx, "level").toUpperCase();
+                                                try {
+                                                    ArmyConfig.Difficulty diff = ArmyConfig.Difficulty.valueOf(level);
+                                                    if (diff != ArmyConfig.Difficulty.CUSTOM && (ArmyConfigManager.getConfig().classSettings.enableSingleClassMode || ArmyConfigManager.getConfig().classSettings.enableCustomClasses)) {
+                                                        ctx.getSource().sendFailure(Component.literal("Cannot change difficulty! Disable Custom Classes / Single Class Mode in the config first."));
+                                                        return 0;
+                                                    }
+                                                    ArmyConfigManager.getConfig().currentDifficulty = diff;
+                                                    ArmyConfigManager.save();
+                                                    ctx.getSource().sendSuccess(() -> Component.literal("Difficulty set to " + diff), true);
+                                                } catch (IllegalArgumentException e) {
+                                                    ctx.getSource().sendFailure(Component.literal("Invalid difficulty! Choose NOOB, EASY, MEDIUM, HARD, ANUBIS, CUSTOM"));
+                                                }
+                                                return 1;
+                                            })
+                                    )
+                            )
+                            .then(literal("custom")
+
+                                    .then(literal("helmetMaterial").then(argument("mat", StringArgumentType.word()).executes(ctx -> {
+                                        ArmyConfigManager.getConfig().customSettings.helmetMaterial = StringArgumentType.getString(ctx, "mat");
+                                        ArmyConfigManager.save();
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Custom helmet material set."), true);
+                                        return 1;
+                                    })))
+                                    .then(literal("chestplateMaterial").then(argument("mat", StringArgumentType.word()).executes(ctx -> {
+                                        ArmyConfigManager.getConfig().customSettings.chestplateMaterial = StringArgumentType.getString(ctx, "mat");
+                                        ArmyConfigManager.save();
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Custom chestplate material set."), true);
+                                        return 1;
+                                    })))
+                                    .then(literal("leggingsMaterial").then(argument("mat", StringArgumentType.word()).executes(ctx -> {
+                                        ArmyConfigManager.getConfig().customSettings.leggingsMaterial = StringArgumentType.getString(ctx, "mat");
+                                        ArmyConfigManager.save();
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Custom leggings material set."), true);
+                                        return 1;
+                                    })))
+                                    .then(literal("bootsMaterial").then(argument("mat", StringArgumentType.word()).executes(ctx -> {
+                                        ArmyConfigManager.getConfig().customSettings.bootsMaterial = StringArgumentType.getString(ctx, "mat");
+                                        ArmyConfigManager.save();
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Custom boots material set."), true);
+                                        return 1;
+                                    })))
+                                    .then(literal("swordMaterial").then(argument("mat", StringArgumentType.word()).executes(ctx -> {
+                                        ArmyConfigManager.getConfig().customSettings.swordMaterial = StringArgumentType.getString(ctx, "mat");
+                                        ArmyConfigManager.save();
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Custom sword material set."), true);
+                                        return 1;
+                                    })))
+                                    .then(literal("prot4").then(argument("val", BoolArgumentType.bool()).executes(ctx -> {
+                                        ArmyConfigManager.getConfig().customSettings.prot4 = BoolArgumentType.getBool(ctx, "val");
+                                        ArmyConfigManager.save();
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Custom prot4 set."), true);
+                                        return 1;
+                                    })))
+                                    .then(literal("randomProt").then(argument("val", BoolArgumentType.bool()).executes(ctx -> {
+                                        ArmyConfigManager.getConfig().customSettings.randomProt = BoolArgumentType.getBool(ctx, "val");
+                                        ArmyConfigManager.save();
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Custom randomProt set."), true);
+                                        return 1;
+                                    })))
+                                    .then(literal("sharp5").then(argument("val", BoolArgumentType.bool()).executes(ctx -> {
+                                        ArmyConfigManager.getConfig().customSettings.sharp5 = BoolArgumentType.getBool(ctx, "val");
+                                        ArmyConfigManager.save();
+                                        ctx.getSource().sendSuccess(() -> Component.literal("Custom sharp5 set."), true);
+                                        return 1;
+                                    })))
+                            )
                     )
             );
         });
@@ -184,5 +542,11 @@ public class ArmyCommands {
                 // Silently fail - we have the massive backup list now
             }
         });
+    }
+
+    private static java.util.List<ServerPlayer> getArmyBots(MinecraftServer server) {
+        return server.getPlayerList().getPlayers().stream()
+                .filter(p -> ArmyAI.botStates.containsKey(p.getUUID()))
+                .collect(Collectors.toList());
     }
 }
