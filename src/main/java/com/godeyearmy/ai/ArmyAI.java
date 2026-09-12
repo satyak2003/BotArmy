@@ -42,13 +42,14 @@ import java.util.UUID;
 public class ArmyAI {
 
     public enum State {
-        IDLE, PATROL, ATTACK
+        IDLE, PATROL, ATTACK, ASSEMBLE
     }
 
     public static Map<UUID, UUID> botTargets = new HashMap<>();
     public static Map<UUID, State> botStates = new HashMap<>();
     public static Map<UUID, ArmyConfig.BotClass> botClasses = new HashMap<>();
     public static final Map<String, ArmyConfig.BotClass> pendingBotClasses = new HashMap<>();
+    public static final Map<UUID, Vec3> formationTargets = new HashMap<>();
     
     public record BotGearConfig(String helmet, String chestplate, String leggings, String boots, String sword, boolean maxEnchantArmor, boolean randomProt, boolean enchantSword) {}
     public static final Map<String, BotGearConfig> pendingGear = new HashMap<>();
@@ -99,6 +100,38 @@ public class ArmyAI {
             CombatManager.getStrategy(bClass).tick(ctx);
         } else if (currentState == State.PATROL) {
             handlePatrol(bot);
+        } else if (currentState == State.ASSEMBLE) {
+            handleAssemble(bot);
+        } else {
+            handleIdle(bot);
+        }
+    }
+
+    public static final Map<UUID, Vec3> forcedLookTargets = new HashMap<>();
+    public static float assemblyYRot = 0;
+
+    public static void handleAssemble(ServerPlayer bot) {
+        Vec3 target = formationTargets.get(bot.getUUID());
+        if (target != null) {
+            double dist2D = bot.position().multiply(1, 0, 1).distanceTo(target.multiply(1, 0, 1));
+            if (dist2D > 0.15) {
+                Vec3 dir = target.subtract(bot.position()).normalize();
+                double speed = bot.isSprinting() ? 0.35 : 0.25;
+                if (dist2D > 10.0 && !bot.isSprinting()) bot.setSprinting(true);
+                else if (dist2D <= 10.0 && bot.isSprinting()) bot.setSprinting(false);
+                
+                applySafeVelocity(bot, dir.x * speed, dir.z * speed);
+                bot.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, target.add(0, 1.6, 0));
+                if (bot.horizontalCollision && bot.onGround()) bot.jumpFromGround();
+            } else {
+                bot.setPos(target.x, target.y, target.z);
+                applyVelocityRaw(bot, 0, 0);
+                bot.setSprinting(false);
+                bot.setYRot(assemblyYRot);
+                bot.setXRot(0);
+                bot.yHeadRot = assemblyYRot;
+                bot.yBodyRot = assemblyYRot;
+            }
         } else {
             handleIdle(bot);
         }
@@ -106,6 +139,10 @@ public class ArmyAI {
 
     public static void handleIdle(ServerPlayer bot) {
         bot.setDeltaMovement(0, bot.getDeltaMovement().y, 0);
+        if (forcedLookTargets.containsKey(bot.getUUID())) {
+            bot.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, forcedLookTargets.get(bot.getUUID()));
+            return;
+        }
         if (bot.tickCount % 60 == 0 && random.nextInt(3) == 0) {
             float lookChange = (random.nextFloat() - 0.5f) * 60;
             bot.setYRot(bot.getYRot() + lookChange);
@@ -421,5 +458,98 @@ public class ArmyAI {
             case "wooden" -> Items.WOODEN_SWORD;
             default -> Items.DIAMOND_SWORD;
         };
+    }
+
+    public static void arrangeFormation(net.minecraft.server.level.ServerPlayer commander, java.util.List<net.minecraft.server.level.ServerPlayer> bots, ArmyConfig.AssemblyPattern pattern) {
+        if (bots.isEmpty()) return;
+        formationTargets.clear();
+        Vec3 center = commander.position();
+        
+        assemblyYRot = commander.getYRot();
+        double fX = -Math.sin(assemblyYRot * Math.PI / 180.0);
+        double fZ = Math.cos(assemblyYRot * Math.PI / 180.0);
+        Vec3 dir = new Vec3(fX, 0, fZ).normalize();
+        Vec3 right = new Vec3(-dir.z, 0, dir.x).normalize();
+        
+        double spacing = 2.0;
+        int n = bots.size();
+        
+        for (int i = 0; i < n; i++) {
+            net.minecraft.server.level.ServerPlayer bot = bots.get(i);
+            double offsetX = 0;
+            double offsetZ = 0;
+            
+            switch (pattern) {
+                case LINE:
+                    offsetX = (i - (n - 1) / 2.0) * spacing;
+                    offsetZ = 4.0;
+                    break;
+                case SQUARE:
+                    int perimeter = n;
+                    int side = (int) Math.ceil(perimeter / 4.0) + 1;
+                    if (side < 2) side = 2;
+                    double sideLen = (side - 1) * spacing;
+                    
+                    int edge = i / (side - 1);
+                    int pos = i % (side - 1);
+                    if (edge == 0) { offsetX = pos * spacing; offsetZ = 0; }
+                    else if (edge == 1) { offsetX = sideLen; offsetZ = pos * spacing; }
+                    else if (edge == 2) { offsetX = sideLen - pos * spacing; offsetZ = sideLen; }
+                    else { offsetX = 0; offsetZ = sideLen - pos * spacing; }
+                    
+                    offsetX -= sideLen / 2.0;
+                    offsetZ += 4.0;
+                    break;
+                case FILLED_SQUARE:
+                    int cols = (int) Math.ceil(Math.sqrt(n));
+                    int r = i / cols;
+                    int c = i % cols;
+                    offsetX = (c - (cols - 1) / 2.0) * spacing;
+                    offsetZ = r * spacing + 4.0;
+                    break;
+                case TRIANGLE:
+                    if (i == 0) { offsetX = 0; offsetZ = 4.0; }
+                    else {
+                        int row = (i + 1) / 2;
+                        offsetX = ((i % 2 == 1) ? -1 : 1) * row * spacing;
+                        offsetZ = row * spacing + 4.0;
+                    }
+                    break;
+                case FILLED_TRIANGLE:
+                    // Enforce upper limit internally or just use the math (the math naturally scales, but user asked for limit)
+                    if (n > 40) {
+                        // Fallback to FILLED_SQUARE for massive armies if they choose filled triangle
+                        int fCols = (int) Math.ceil(Math.sqrt(n));
+                        int fR = i / fCols;
+                        int fC = i % fCols;
+                        offsetX = (fC - (fCols - 1) / 2.0) * spacing;
+                        offsetZ = fR * spacing + 4.0;
+                    } else {
+                        // Quadratic formula to find row
+                        int tr = (int) (Math.sqrt(8 * i + 1) - 1) / 2;
+                        int tc = i - (tr * (tr + 1)) / 2;
+                        offsetX = (tc - tr / 2.0) * spacing;
+                        offsetZ = tr * spacing + 4.0;
+                    }
+                    break;
+            }
+            
+            Vec3 target = center.add(right.scale(offsetX)).add(dir.scale(offsetZ));
+            
+            // Raycast/Find floor for target
+            net.minecraft.server.level.ServerLevel level = (net.minecraft.server.level.ServerLevel) bot.level();
+            int bestY = (int) center.y;
+            for (int y = (int) center.y + 10; y >= (int) center.y - 10; y--) {
+                net.minecraft.core.BlockPos bp = new net.minecraft.core.BlockPos((int)target.x, y, (int)target.z);
+                if (level.getBlockState(bp).isAir() && !level.getBlockState(bp.below()).isAir()) {
+                    bestY = y;
+                    break;
+                }
+            }
+            target = new Vec3(target.x, bestY, target.z);
+            formationTargets.put(bot.getUUID(), target);
+        }
+        
+        botStates.replaceAll((k, v) -> State.ASSEMBLE);
     }
 }

@@ -14,6 +14,12 @@ public class ArmyConfig {
         NOOB, EASY, MEDIUM, HARD, ANUBIS, CUSTOM
     }
 
+    public enum AssemblyPattern {
+        LINE, SQUARE, FILLED_SQUARE, TRIANGLE, FILLED_TRIANGLE
+    }
+
+    public AssemblyPattern defaultAssemblyPattern = AssemblyPattern.SQUARE;
+
     public static class CustomDifficulty {
         // Materials (e.g. "diamond", "netherite")
         public String helmetMaterial = "diamond";

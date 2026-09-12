@@ -183,7 +183,11 @@ public class ArmyCommands {
                                             // 2. Check Uniqueness
                                             if (server.getPlayerList().getPlayerByName(name) != null || usedInBatch.contains(name)) {
                                                 if (attempts > targetCount * 2) {
-                                                    name = name + "_" + rand.nextInt(1000);
+                                                    String suffix = "_" + rand.nextInt(100);
+                                                    if (name.length() + suffix.length() > 16) {
+                                                        name = name.substring(0, 16 - suffix.length());
+                                                    }
+                                                    name = name + suffix;
                                                 } else {
                                                     continue;
                                                 }
@@ -243,6 +247,59 @@ public class ArmyCommands {
                                             ArmyAI.pendingGear.put(name, new ArmyAI.BotGearConfig(helmetMat, chestplateMat, leggingsMat, bootsMat, swordMat, maxEnchantArmor, randomProt, enchantSword));
                                             
                                             String cmd = String.format("player %s spawn at ~ ~ ~", name);
+                                            if (targetCount > 20) {
+                                                double radius = Math.min(30.0, targetCount / 3.0);
+                                                double angle = rand.nextDouble() * 2 * Math.PI;
+                                                double distance = 2.0 + rand.nextDouble() * (radius - 2.0);
+                                                
+                                                net.minecraft.world.phys.Vec3 center = ctx.getSource().getPosition();
+                                                double spawnX = center.x + distance * Math.cos(angle);
+                                                double spawnZ = center.z + distance * Math.sin(angle);
+                                                
+                                                net.minecraft.server.level.ServerLevel level = ctx.getSource().getLevel();
+                                                int bestY = -1;
+                                                int startY = (int) center.y;
+                                                
+                                                // Scan up to 10 blocks above and below player Y for 3 blocks of clear headroom
+                                                for (int y = startY + 10; y >= startY - 10; y--) {
+                                                    boolean safe = true;
+                                                    for (int dy = 0; dy < 3; dy++) {
+                                                        net.minecraft.core.BlockPos bp = new net.minecraft.core.BlockPos((int)spawnX, y + dy, (int)spawnZ);
+                                                        if (!level.getBlockState(bp).getCollisionShape(level, bp).isEmpty()) {
+                                                            safe = false; break;
+                                                        }
+                                                    }
+                                                    net.minecraft.core.BlockPos floor = new net.minecraft.core.BlockPos((int)spawnX, y - 1, (int)spawnZ);
+                                                    if (safe && !level.getBlockState(floor).getCollisionShape(level, floor).isEmpty()) {
+                                                        bestY = y;
+                                                        break;
+                                                    }
+                                                }
+                                                
+                                                // If no local cave/ground found, check the absolute surface
+                                                if (bestY == -1) {
+                                                    bestY = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, (int) spawnX, (int) spawnZ);
+                                                    while (bestY < 319) {
+                                                        boolean hasSpace = true;
+                                                        for (int dy = 0; dy < 3; dy++) {
+                                                            net.minecraft.core.BlockPos bp = new net.minecraft.core.BlockPos((int)spawnX, bestY + dy, (int)spawnZ);
+                                                            if (!level.getBlockState(bp).getCollisionShape(level, bp).isEmpty()) {
+                                                                hasSpace = false; break;
+                                                            }
+                                                        }
+                                                        if (hasSpace) break;
+                                                        bestY++;
+                                                    }
+                                                }
+                                                
+                                                // Extreme outlier safeguard (e.g. they are in the End or floating in the void)
+                                                if (Math.abs(bestY - center.y) > 60) {
+                                                    bestY = (int) center.y; // Better to spread them locally in the air/wall than teleport them 100 blocks away
+                                                }
+                                                
+                                                cmd = String.format(java.util.Locale.US, "player %s spawn at %.2f %d %.2f", name, spawnX, bestY, spawnZ);
+                                            }
+                                            
                                             server.getCommands().performPrefixedCommand(ctx.getSource(), cmd);
 
                                             spawned++;
@@ -290,9 +347,141 @@ public class ArmyCommands {
                             .executes(ctx -> {
                                 ArmyAI.botTargets.clear();
                                 ArmyAI.botStates.replaceAll((k, v) -> ArmyAI.State.IDLE);
-                                ctx.getSource().sendSuccess(() -> Component.literal("Army Stopped."), true);
+                                ArmyAI.forcedLookTargets.clear();
+                                ctx.getSource().sendSuccess(() -> net.minecraft.network.chat.Component.literal("Army Stopped."), true);
                                 return 1;
                             })
+                    )
+                    .then(literal("assemble")
+                            .executes(ctx -> {
+                                java.util.List<net.minecraft.server.level.ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
+                                ArmyConfig.AssemblyPattern pattern = com.godeyearmy.config.ArmyConfigManager.getConfig().defaultAssemblyPattern;
+                                ArmyAI.arrangeFormation(ctx.getSource().getPlayerOrException(), bots, pattern);
+                                ArmyAI.forcedLookTargets.clear();
+                                ctx.getSource().sendSuccess(() -> net.minecraft.network.chat.Component.literal("Army assembling into " + pattern + " formation."), true);
+                                return 1;
+                            })
+                            .then(argument("pattern", com.mojang.brigadier.arguments.StringArgumentType.word())
+                                .executes(ctx -> {
+                                    String patStr = com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "pattern").toUpperCase();
+                                    ArmyConfig.AssemblyPattern pattern;
+                                    try {
+                                        pattern = ArmyConfig.AssemblyPattern.valueOf(patStr);
+                                    } catch (Exception e) {
+                                        ctx.getSource().sendFailure(net.minecraft.network.chat.Component.literal("Invalid pattern! Valid options: LINE, SQUARE, FILLED_SQUARE, TRIANGLE, FILLED_TRIANGLE"));
+                                        return 0;
+                                    }
+                                    java.util.List<net.minecraft.server.level.ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
+                                    ArmyAI.arrangeFormation(ctx.getSource().getPlayerOrException(), bots, pattern);
+                                    ArmyAI.forcedLookTargets.clear();
+                                    ctx.getSource().sendSuccess(() -> net.minecraft.network.chat.Component.literal("Army assembling into " + pattern + " formation."), true);
+                                    return 1;
+                                })
+                            )
+                    )
+                    .then(literal("look")
+                            .then(literal("clear")
+                                .executes(ctx -> {
+                                    ArmyAI.forcedLookTargets.clear();
+                                    ctx.getSource().sendSuccess(() -> net.minecraft.network.chat.Component.literal("Cleared all forced looks."), true);
+                                    return 1;
+                                })
+                            )
+                            .then(literal("all")
+                                .then(argument("pos", Vec3Argument.vec3())
+                                    .executes(ctx -> {
+                                        Vec3 pos = Vec3Argument.getVec3(ctx, "pos");
+                                        java.util.List<net.minecraft.server.level.ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
+                                        for (net.minecraft.server.level.ServerPlayer bot : bots) {
+                                            ArmyAI.forcedLookTargets.put(bot.getUUID(), pos);
+                                            ArmyAI.botStates.put(bot.getUUID(), ArmyAI.State.IDLE);
+                                        }
+                                        ctx.getSource().sendSuccess(() -> net.minecraft.network.chat.Component.literal("All bots looking at " + pos.toString()), true);
+                                        return 1;
+                                    })
+                                )
+                            )
+                            .then(literal("diamond")
+                                .then(argument("pos", Vec3Argument.vec3())
+                                    .executes(ctx -> {
+                                        Vec3 pos = Vec3Argument.getVec3(ctx, "pos");
+                                        java.util.List<net.minecraft.server.level.ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
+                                        int c = 0;
+                                        for (net.minecraft.server.level.ServerPlayer bot : bots) {
+                                            if (bot.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.CHEST).is(net.minecraft.world.item.Items.DIAMOND_CHESTPLATE)) {
+                                                ArmyAI.forcedLookTargets.put(bot.getUUID(), pos);
+                                                ArmyAI.botStates.put(bot.getUUID(), ArmyAI.State.IDLE);
+                                                c++;
+                                            }
+                                        }
+                                        int fc = c;
+                                        ctx.getSource().sendSuccess(() -> net.minecraft.network.chat.Component.literal(fc + " diamond bots looking at " + pos.toString()), true);
+                                        return 1;
+                                    })
+                                )
+                            )
+                            .then(literal("netherite")
+                                .then(argument("pos", Vec3Argument.vec3())
+                                    .executes(ctx -> {
+                                        Vec3 pos = Vec3Argument.getVec3(ctx, "pos");
+                                        java.util.List<net.minecraft.server.level.ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
+                                        int c = 0;
+                                        for (net.minecraft.server.level.ServerPlayer bot : bots) {
+                                            if (bot.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.CHEST).is(net.minecraft.world.item.Items.NETHERITE_CHESTPLATE)) {
+                                                ArmyAI.forcedLookTargets.put(bot.getUUID(), pos);
+                                                ArmyAI.botStates.put(bot.getUUID(), ArmyAI.State.IDLE);
+                                                c++;
+                                            }
+                                        }
+                                        int fc = c;
+                                        ctx.getSource().sendSuccess(() -> net.minecraft.network.chat.Component.literal(fc + " netherite bots looking at " + pos.toString()), true);
+                                        return 1;
+                                    })
+                                )
+                            )
+                            .then(literal("count")
+                                .then(argument("amount", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1))
+                                    .then(argument("pos", Vec3Argument.vec3())
+                                        .executes(ctx -> {
+                                            int amount = com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "amount");
+                                            Vec3 pos = Vec3Argument.getVec3(ctx, "pos");
+                                            java.util.List<net.minecraft.server.level.ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
+                                            int c = 0;
+                                            for (int i = 0; i < Math.min(amount, bots.size()); i++) {
+                                                ArmyAI.forcedLookTargets.put(bots.get(i).getUUID(), pos);
+                                                ArmyAI.botStates.put(bots.get(i).getUUID(), ArmyAI.State.IDLE);
+                                                c++;
+                                            }
+                                            int fc = c;
+                                            ctx.getSource().sendSuccess(() -> net.minecraft.network.chat.Component.literal(fc + " bots looking at " + pos.toString()), true);
+                                            return 1;
+                                        })
+                                    )
+                                )
+                            )
+                            .then(literal("class")
+                                .then(argument("className", com.mojang.brigadier.arguments.StringArgumentType.word())
+                                    .then(argument("pos", Vec3Argument.vec3())
+                                        .executes(ctx -> {
+                                            String clsStr = com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "className");
+                                            Vec3 pos = Vec3Argument.getVec3(ctx, "pos");
+                                            java.util.List<net.minecraft.server.level.ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
+                                            int c = 0;
+                                            for (net.minecraft.server.level.ServerPlayer bot : bots) {
+                                                ArmyConfig.BotClass bc = ArmyAI.botClasses.get(bot.getUUID());
+                                                if (bc != null && bc.name().equalsIgnoreCase(clsStr)) {
+                                                    ArmyAI.forcedLookTargets.put(bot.getUUID(), pos);
+                                                    ArmyAI.botStates.put(bot.getUUID(), ArmyAI.State.IDLE);
+                                                    c++;
+                                                }
+                                            }
+                                            int fc = c;
+                                            ctx.getSource().sendSuccess(() -> net.minecraft.network.chat.Component.literal(fc + " " + clsStr + " bots looking at " + pos.toString()), true);
+                                            return 1;
+                                        })
+                                    )
+                                )
+                            )
                     )
                     .then(literal("tp")
                             .then(literal("all")

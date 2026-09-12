@@ -32,32 +32,27 @@ public class ArmyConfigScreen {
 
         ConfigCategory custom = builder.getOrCreateCategory(Component.literal("Custom Difficulty Settings"));
 
-        var helmetEntry = entryBuilder.startStringDropdownMenu(Component.literal("Helmet Material"), config.customSettings.helmetMaterial)
-                .setSelections(List.of("diamond", "netherite", "iron", "gold", "leather", "chainmail"))
+        var helmetEntry = entryBuilder.startSelector(Component.literal("Helmet Material"), new String[]{"diamond", "netherite", "iron", "gold", "leather", "chainmail"}, config.customSettings.helmetMaterial)
                 .setDefaultValue("diamond")
                 .setSaveConsumer(newValue -> config.customSettings.helmetMaterial = newValue)
                 .build();
 
-        var chestplateEntry = entryBuilder.startStringDropdownMenu(Component.literal("Chestplate Material"), config.customSettings.chestplateMaterial)
-                .setSelections(List.of("diamond", "netherite", "iron", "gold", "leather", "chainmail"))
+        var chestplateEntry = entryBuilder.startSelector(Component.literal("Chestplate Material"), new String[]{"diamond", "netherite", "iron", "gold", "leather", "chainmail"}, config.customSettings.chestplateMaterial)
                 .setDefaultValue("diamond")
                 .setSaveConsumer(newValue -> config.customSettings.chestplateMaterial = newValue)
                 .build();
 
-        var leggingsEntry = entryBuilder.startStringDropdownMenu(Component.literal("Leggings Material"), config.customSettings.leggingsMaterial)
-                .setSelections(List.of("diamond", "netherite", "iron", "gold", "leather", "chainmail"))
+        var leggingsEntry = entryBuilder.startSelector(Component.literal("Leggings Material"), new String[]{"diamond", "netherite", "iron", "gold", "leather", "chainmail"}, config.customSettings.leggingsMaterial)
                 .setDefaultValue("diamond")
                 .setSaveConsumer(newValue -> config.customSettings.leggingsMaterial = newValue)
                 .build();
 
-        var bootsEntry = entryBuilder.startStringDropdownMenu(Component.literal("Boots Material"), config.customSettings.bootsMaterial)
-                .setSelections(List.of("diamond", "netherite", "iron", "gold", "leather", "chainmail"))
+        var bootsEntry = entryBuilder.startSelector(Component.literal("Boots Material"), new String[]{"diamond", "netherite", "iron", "gold", "leather", "chainmail"}, config.customSettings.bootsMaterial)
                 .setDefaultValue("diamond")
                 .setSaveConsumer(newValue -> config.customSettings.bootsMaterial = newValue)
                 .build();
 
-        var swordEntry = entryBuilder.startStringDropdownMenu(Component.literal("Sword Material"), config.customSettings.swordMaterial)
-                .setSelections(List.of("diamond", "netherite", "iron", "gold", "wooden", "stone"))
+        var swordEntry = entryBuilder.startSelector(Component.literal("Sword Material"), new String[]{"diamond", "netherite", "iron", "gold", "wooden", "stone"}, config.customSettings.swordMaterial)
                 .setDefaultValue("diamond")
                 .setSaveConsumer(newValue -> config.customSettings.swordMaterial = newValue)
                 .build();
@@ -134,6 +129,20 @@ public class ArmyConfigScreen {
         classes.addEntry(entryBuilder.startIntField(Component.literal("Minecart Bots (Max 1)"), config.classSettings.minecartCount)
                 .setDefaultValue(0).setMin(0).setMax(1)
                 .setSaveConsumer(newValue -> config.classSettings.minecartCount = newValue).build());
+
+        ConfigCategory formation = builder.getOrCreateCategory(Component.literal("Formation"));
+        
+        formation.addEntry(entryBuilder.startEnumSelector(Component.literal("Default Assembly Pattern"), ArmyConfig.AssemblyPattern.class, config.defaultAssemblyPattern)
+                .setDefaultValue(ArmyConfig.AssemblyPattern.SQUARE)
+                .setSaveConsumer(newValue -> config.defaultAssemblyPattern = newValue)
+                .setTooltip(
+                    Component.literal("LINE: * * * * *"),
+                    Component.literal("SQUARE: Hollow Box"),
+                    Component.literal("FILLED_SQUARE: Solid Box"),
+                    Component.literal("TRIANGLE: V-Shape"),
+                    Component.literal("FILLED_TRIANGLE: Solid Pyramid")
+                )
+                .build());
 
         return builder.build();
     }
