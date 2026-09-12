@@ -483,6 +483,26 @@ public class ArmyCommands {
                                 )
                             )
                     )
+                    .then(literal("gui")
+                            .executes(ctx -> {
+                                ctx.getSource().sendFailure(net.minecraft.network.chat.Component.literal("To open the GUI, please press ESC -> click 'Mods' -> configure BotArmy."));
+                                return 1;
+                            })
+                    )
+                    .then(literal("help")
+                            .executes(ctx -> {
+                                net.minecraft.commands.CommandSourceStack source = ctx.getSource();
+                                source.sendSuccess(() -> net.minecraft.network.chat.Component.literal("§e--- BotArmy Commands ---"), false);
+                                source.sendSuccess(() -> net.minecraft.network.chat.Component.literal("§f/army spawn <count> §7- Spawn bots"), false);
+                                source.sendSuccess(() -> net.minecraft.network.chat.Component.literal("§f/army stop §7- Despawn all bots"), false);
+                                source.sendSuccess(() -> net.minecraft.network.chat.Component.literal("§f/army state <idle|patrol|attack> §7- Change bot state"), false);
+                                source.sendSuccess(() -> net.minecraft.network.chat.Component.literal("§f/army assemble [pattern] §7- Form up the army"), false);
+                                source.sendSuccess(() -> net.minecraft.network.chat.Component.literal("§f/army look <selector> at <x> <y> <z> §7- Direct bot vision"), false);
+                                source.sendSuccess(() -> net.minecraft.network.chat.Component.literal("§f/army gui §7- Open ModMenu Config"), false);
+                                source.sendSuccess(() -> net.minecraft.network.chat.Component.literal("§bWiki: https://github.com/satyak2003/BotArmy/wiki"), false);
+                                return 1;
+                            })
+                    )
                     .then(literal("tp")
                             .then(literal("all")
                                     .then(argument("pos", Vec3Argument.vec3())
