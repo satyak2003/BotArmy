@@ -44,7 +44,7 @@ public class AxeCombatStrategy implements CombatStrategy {
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 bot.setXRot(-45.0f);
                 bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
-                bot.swing(InteractionHand.MAIN_HAND);
+                ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                 ArmyAI.pearlCooldowns.put(bot.getUUID(), time);
                 ArmyAI.stuckTicks.put(bot.getUUID(), 0);
                 return;
@@ -58,7 +58,7 @@ public class AxeCombatStrategy implements CombatStrategy {
         if (yDiff > 2.5 && dist < 5.0 && bot.horizontalCollision && canUseCharge && ArmyAI.selectItem(bot, Items.WIND_CHARGE)) {
             bot.setXRot(90.0f);
             bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
-            bot.swing(InteractionHand.MAIN_HAND);
+            ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
             ArmyAI.windChargeCooldowns.put(bot.getUUID(), time);
             return;
         }
@@ -78,7 +78,7 @@ public class AxeCombatStrategy implements CombatStrategy {
                 }
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 if (bot.getAttackStrengthScale(0.0f) >= 0.8f) {
-                    bot.swing(InteractionHand.MAIN_HAND);
+                    ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                     bot.attack(target);
                 }
                 return;
@@ -143,7 +143,7 @@ public class AxeCombatStrategy implements CombatStrategy {
             if (isAttackReady) {
                 if (bot.isBlocking()) bot.stopUsingItem();
                 if (ArmyAI.random.nextBoolean()) ArmyAI.tryJump(bot);
-                bot.swing(InteractionHand.MAIN_HAND);
+                ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                 bot.attack(target);
             }
         }
@@ -158,7 +158,7 @@ public class AxeCombatStrategy implements CombatStrategy {
                     BlockPos placePos = bot.blockPosition().below();
                     if (bot.level().getBlockState(placePos).isAir()) {
                         bot.gameMode.useItemOn(bot, bot.level(), bot.getMainHandItem(), InteractionHand.MAIN_HAND, new BlockHitResult(Vec3.atCenterOf(placePos), Direction.UP, placePos, false));
-                        bot.swing(InteractionHand.MAIN_HAND);
+                        ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                     }
                     ArmyAI.setSelectedSlot(bot, prevSlot);
                     ArmyAI.blockPlaceCooldowns.put(bot.getUUID(), time);

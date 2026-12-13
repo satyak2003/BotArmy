@@ -74,7 +74,7 @@ public class MinecartCombatStrategy implements CombatStrategy {
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 bot.setXRot(-45.0f);
                 bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
-                bot.swing(InteractionHand.MAIN_HAND);
+                ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                 ArmyAI.pearlCooldowns.put(id, time);
                 ArmyAI.stuckTicks.put(id, 0);
                 return;
@@ -90,7 +90,7 @@ public class MinecartCombatStrategy implements CombatStrategy {
             ArmyAI.selectItem(bot, Items.WIND_CHARGE);
             bot.setXRot(90.0f);
             bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
-            bot.swing(InteractionHand.MAIN_HAND);
+            ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
             ArmyAI.windChargeCooldowns.put(id, time);
             return;
         }
@@ -102,7 +102,7 @@ public class MinecartCombatStrategy implements CombatStrategy {
                 ArmyAI.selectSwordOrWeapon(bot);
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 if (bot.getAttackStrengthScale(0.0f) >= 0.8f) {
-                    bot.swing(InteractionHand.MAIN_HAND);
+                    ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                     bot.attack(target);
                 }
                 return;
@@ -151,7 +151,7 @@ public class MinecartCombatStrategy implements CombatStrategy {
                 bot.setSprinting(false);
                 if (bot.getAttackStrengthScale(0.0f) >= 1.0f) {
                     if (ArmyAI.random.nextBoolean()) ArmyAI.tryJump(bot);
-                    bot.swing(InteractionHand.MAIN_HAND);
+                    ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                     bot.attack(target);
                 }
             }
@@ -211,7 +211,7 @@ public class MinecartCombatStrategy implements CombatStrategy {
                     BlockPos blockPos = railPos.below();
                     bot.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(blockPos));
                     bot.gameMode.useItemOn(bot, bot.level(), bot.getMainHandItem(), InteractionHand.MAIN_HAND, new BlockHitResult(Vec3.atCenterOf(blockPos), Direction.UP, blockPos.below(), false));
-                    bot.swing(InteractionHand.MAIN_HAND);
+                    ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                     botStates.put(id, CartState.PLACE_RAIL);
                     stateTicks.put(id, 0);
                     break;
@@ -223,7 +223,7 @@ public class MinecartCombatStrategy implements CombatStrategy {
                     }
                     bot.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(railPos));
                     bot.gameMode.useItemOn(bot, bot.level(), bot.getMainHandItem(), InteractionHand.MAIN_HAND, new BlockHitResult(Vec3.atCenterOf(railPos), Direction.UP, railPos.below(), false));
-                    bot.swing(InteractionHand.MAIN_HAND);
+                    ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                     botStates.put(id, CartState.PLACE_MINECART);
                     stateTicks.put(id, 0);
                     break;
@@ -235,7 +235,7 @@ public class MinecartCombatStrategy implements CombatStrategy {
                     }
                     bot.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(railPos));
                     bot.gameMode.useItemOn(bot, bot.level(), bot.getMainHandItem(), InteractionHand.MAIN_HAND, new BlockHitResult(Vec3.atCenterOf(railPos), Direction.UP, railPos, false));
-                    bot.swing(InteractionHand.MAIN_HAND);
+                    ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                     
                     // Track minecart - just look for any entity that isn't a player (it's the only new thing we placed)
                     java.util.List<net.minecraft.world.entity.Entity> carts = bot.level().getEntitiesOfClass(net.minecraft.world.entity.Entity.class, new net.minecraft.world.phys.AABB(railPos).inflate(1.0), e -> !(e instanceof net.minecraft.world.entity.player.Player));

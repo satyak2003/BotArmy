@@ -74,7 +74,7 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 bot.setXRot(-45.0f);
                 bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
-                bot.swing(InteractionHand.MAIN_HAND);
+                ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                 ArmyAI.pearlCooldowns.put(id, time);
                 ArmyAI.stuckTicks.put(id, 0);
                 return;
@@ -90,7 +90,7 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
             ArmyAI.selectItem(bot, Items.WIND_CHARGE);
             bot.setXRot(90.0f);
             bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
-            bot.swing(InteractionHand.MAIN_HAND);
+            ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
             ArmyAI.windChargeCooldowns.put(id, time);
             return;
         }
@@ -101,7 +101,7 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
                 ArmyAI.selectSwordOrWeapon(bot);
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 if (bot.getAttackStrengthScale(0.0f) >= 0.8f) {
-                    bot.swing(InteractionHand.MAIN_HAND);
+                    ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                     bot.attack(target);
                 }
                 return;
@@ -187,7 +187,7 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
                 }
                 bot.setXRot(-45.0f); // Look up 45 degrees
                 bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
-                bot.swing(InteractionHand.MAIN_HAND);
+                ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                 rocketCooldowns.put(id, time + 20); // 1s cooldown
                 botStates.put(id, ElytraState.AERIAL_TRACKING);
                 stateTicks.put(id, 0);
@@ -283,7 +283,7 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
                     }
                     
                     if (dist < 4.5 && target.isAlive()) {
-                        bot.swing(InteractionHand.MAIN_HAND);
+                        ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                         bot.attack(target);
                         // Even if we miss or hit, we transition to recovery on impact
                         botStates.put(id, ElytraState.RECOVERY);
@@ -331,7 +331,7 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
             bot.setSprinting(false);
             if (bot.getAttackStrengthScale(0.0f) >= 1.0f) {
                 if (ArmyAI.random.nextBoolean()) ArmyAI.tryJump(bot);
-                bot.swing(InteractionHand.MAIN_HAND);
+                ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                 bot.attack(target);
             }
         }

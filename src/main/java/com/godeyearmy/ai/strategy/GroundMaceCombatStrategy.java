@@ -44,7 +44,7 @@ public class GroundMaceCombatStrategy implements CombatStrategy {
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 bot.setXRot(-45.0f);
                 bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
-                bot.swing(InteractionHand.MAIN_HAND);
+                ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                 ArmyAI.pearlCooldowns.put(bot.getUUID(), time);
                 ArmyAI.stuckTicks.put(bot.getUUID(), 0);
                 return;
@@ -65,7 +65,7 @@ public class GroundMaceCombatStrategy implements CombatStrategy {
                 ArmyAI.selectSwordOrWeapon(bot);
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 if (bot.getAttackStrengthScale(0.0f) >= 0.8f) {
-                    bot.swing(InteractionHand.MAIN_HAND);
+                    ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                     bot.attack(target);
                 }
                 return;
@@ -104,7 +104,7 @@ public class GroundMaceCombatStrategy implements CombatStrategy {
                 
                 if (bot.fallDistance > 1.5f && dist < 4.5) {
                     // Minecraft mace smash can trigger regardless of full attack cooldown if fall distance > 1.5
-                    bot.swing(InteractionHand.MAIN_HAND);
+                    ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                     bot.attack(target);
                 }
             } else {
@@ -116,7 +116,7 @@ public class GroundMaceCombatStrategy implements CombatStrategy {
                     && ArmyAI.selectItem(bot, Items.WIND_CHARGE)) {
                 bot.setXRot(90.0f);
                 bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
-                bot.swing(InteractionHand.MAIN_HAND);
+                ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                 ArmyAI.windChargeCooldowns.put(bot.getUUID(), time);
                 
                 ArmyAI.tryJump(bot);
@@ -139,7 +139,7 @@ public class GroundMaceCombatStrategy implements CombatStrategy {
                     ArmyAI.applyVelocityRaw(bot, separation.x * 0.15 + jitter.x, separation.z * 0.15 + jitter.z);
                     bot.setSprinting(false);
                     if (bot.getAttackStrengthScale(0.0f) >= 1.0f) {
-                        bot.swing(InteractionHand.MAIN_HAND);
+                        ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                         bot.attack(target);
                     }
                 }

@@ -67,7 +67,7 @@ public class CrystalCombatStrategy implements CombatStrategy {
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 bot.setXRot(-45.0f);
                 bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
-                bot.swing(InteractionHand.MAIN_HAND);
+                ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                 ArmyAI.pearlCooldowns.put(id, time);
                 ArmyAI.stuckTicks.put(id, 0);
                 return;
@@ -82,7 +82,7 @@ public class CrystalCombatStrategy implements CombatStrategy {
             botStates.put(id, CrystalState.IDLE); // Abort any active combo
             bot.setXRot(90.0f);
             bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
-            bot.swing(InteractionHand.MAIN_HAND);
+            ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
             ArmyAI.windChargeCooldowns.put(id, time);
             return;
         }
@@ -94,7 +94,7 @@ public class CrystalCombatStrategy implements CombatStrategy {
                 ArmyAI.selectSwordOrWeapon(bot);
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 if (bot.getAttackStrengthScale(0.0f) >= 0.8f) {
-                    bot.swing(InteractionHand.MAIN_HAND);
+                    ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                     bot.attack(target);
                 }
                 return;
@@ -185,7 +185,7 @@ public class CrystalCombatStrategy implements CombatStrategy {
                 }
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(obbyPos));
                 bot.gameMode.useItemOn(bot, bot.level(), bot.getMainHandItem(), InteractionHand.MAIN_HAND, new BlockHitResult(Vec3.atCenterOf(obbyPos), Direction.UP, obbyPos.below(), false));
-                bot.swing(InteractionHand.MAIN_HAND);
+                ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                 return; // Wait for next tick to place crystal
             }
 
@@ -200,7 +200,7 @@ public class CrystalCombatStrategy implements CombatStrategy {
                 }
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(obbyPos));
                 bot.gameMode.useItemOn(bot, bot.level(), bot.getMainHandItem(), InteractionHand.MAIN_HAND, new BlockHitResult(Vec3.atCenterOf(obbyPos), Direction.UP, obbyPos, false));
-                bot.swing(InteractionHand.MAIN_HAND);
+                ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                 return;
             }
 
@@ -210,7 +210,7 @@ public class CrystalCombatStrategy implements CombatStrategy {
                 ArmyAI.selectSwordOrWeapon(bot);
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, crystal.position());
                 bot.attack(crystal);
-                bot.swing(InteractionHand.MAIN_HAND);
+                ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                 
                 // Combo Complete!
                 botStates.put(id, CrystalState.IDLE);
@@ -237,7 +237,7 @@ public class CrystalCombatStrategy implements CombatStrategy {
                 if (bot.getAttackStrengthScale(0.0f) >= 1.0f) {
                     // MUST BE GROUNDED BEFORE COMBO STARTS
                     if (target.onGround()) {
-                        bot.swing(InteractionHand.MAIN_HAND);
+                        ArmyAI.swingHand(bot, InteractionHand.MAIN_HAND);
                         bot.attack(target);
                         if (ArmyAI.hasItem(bot, s -> s.is(Items.END_CRYSTAL))
                                 && ArmyAI.hasItem(bot, s -> s.is(Items.OBSIDIAN))) {

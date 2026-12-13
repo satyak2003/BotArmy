@@ -41,6 +41,7 @@ import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
@@ -318,7 +319,12 @@ public class ArmyAI {
     }
 
     public static boolean isInKnockback(ServerPlayer bot) {
-        return bot.hurtMarked || knockbackGraceTicks.containsKey(bot.getUUID());
+        return bot.syncVelocity || knockbackGraceTicks.containsKey(bot.getUUID());
+    }
+
+    public static void swingHand(ServerPlayer bot, InteractionHand hand) {
+        SwingAnimation anim = bot.getItemInHand(hand).getAttackAnimation();
+        bot.swing(hand, anim != null ? anim : SwingAnimation.DEFAULT, true);
     }
 
     public static void tryJump(ServerPlayer bot) {
