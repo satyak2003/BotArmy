@@ -27,17 +27,36 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 
+import com.godeyearmy.Godeyearmy;
 import com.godeyearmy.ai.strategy.BotContext;
 import com.godeyearmy.ai.strategy.CombatManager;
 import com.godeyearmy.config.ArmyConfigManager;
 import com.godeyearmy.config.ArmyConfig;
+import com.godeyearmy.inventory.BotInventoryManager;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.util.Mth;
+import net.minecraft.world.effect.MobEffect;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.VoxelShape;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 public class ArmyAI {
 
@@ -64,9 +83,20 @@ public class ArmyAI {
     public static final Map<UUID, Vec3> lastPositions = new HashMap<>();
     public static final Map<UUID, Integer> stuckTicks = new HashMap<>();
 
+    // Knockback tracking so externally applied knockback velocity is preserved through physics ticks
+    private static final Map<UUID, Integer> knockbackGraceTicks = new HashMap<>();
+    private static final Set<UUID> equippedBots = new HashSet<>();
+
     public static final Random random = new Random();
 
     public static void tick(ServerPlayer bot) {
+        if (!bot.isAlive() || bot.isRemoved()) {
+            knockbackGraceTicks.remove(bot.getUUID());
+            return;
+        }
+
+        updateKnockbackState(bot);
+
         String name = bot.getName().getString();
 
         if (pendingBotClasses.containsKey(name)) {
@@ -79,9 +109,13 @@ public class ArmyAI {
             if (gear != null) {
                 equipBot(bot, gear.helmet(), gear.chestplate(), gear.leggings(), gear.boots(), gear.sword(), gear.maxEnchantArmor(), gear.randomProt(), gear.enchantSword());
             }
-        } else if (bot.getMainHandItem().isEmpty()) {
-            // Only apply fallback if they naturally spawned with nothing and weren't in pendingGear
+            equippedBots.add(bot.getUUID());
+        } else if (!equippedBots.contains(bot.getUUID()) && bot.getMainHandItem().isEmpty()) {
+            // Only apply fallback once if they spawned without pendingGear
             equipBot(bot, "diamond", "diamond", "diamond", "diamond", "diamond", false, false, false);
+            equippedBots.add(bot.getUUID());
+        } else {
+            equippedBots.add(bot.getUUID());
         }
 
         botStates.putIfAbsent(bot.getUUID(), State.IDLE);
@@ -110,35 +144,117 @@ public class ArmyAI {
     public static final Map<UUID, Vec3> forcedLookTargets = new HashMap<>();
     public static float assemblyYRot = 0;
 
+    private static final int MAX_SAFE_DROP = 2;
+    private static final int VERTICAL_SEARCH_RANGE = 10;
+    private static final int FALLBACK_RADIUS = 5;
+    private static final Map<UUID, Integer> assembleTurnPreference = new HashMap<>();
+    private static final Map<UUID, Integer> assembleBlockedTicks = new HashMap<>();
+
     public static void handleAssemble(ServerPlayer bot) {
-        Vec3 target = formationTargets.get(bot.getUUID());
-        if (target != null) {
-            double dist2D = bot.position().multiply(1, 0, 1).distanceTo(target.multiply(1, 0, 1));
-            if (dist2D > 0.15) {
-                Vec3 dir = target.subtract(bot.position()).normalize();
-                double speed = bot.isSprinting() ? 0.35 : 0.25;
-                if (dist2D > 10.0 && !bot.isSprinting()) bot.setSprinting(true);
-                else if (dist2D <= 10.0 && bot.isSprinting()) bot.setSprinting(false);
-                
-                applySafeVelocity(bot, dir.x * speed, dir.z * speed);
-                bot.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, target.add(0, 1.6, 0));
-                if (bot.horizontalCollision && bot.onGround()) bot.jumpFromGround();
+        if (!(bot.level() instanceof ServerLevel level)) {
+            handleIdle(bot);
+            return;
+        }
+
+        UUID id = bot.getUUID();
+        Vec3 target = formationTargets.get(id);
+        if (target == null) {
+            handleIdle(bot);
+            return;
+        }
+
+        // Re-validate destination in case terrain changed or hazards appeared mid-assembly
+        if (!isSafeStandingPosition(level, bot, target.x, target.y, target.z)) {
+            Vec3 replacement = findSafeFormationTarget(level, bot, target.x, target.y, target.z, null);
+            if (replacement != null) {
+                target = replacement;
+                formationTargets.put(id, target);
             } else {
-                bot.setPos(target.x, target.y, target.z);
+                Godeyearmy.LOGGER.warn("Formation destination became unsafe for bot {} with no safe fallback; halting assembly.", bot.getName().getString());
+                formationTargets.remove(id);
+                assembleBlockedTicks.remove(id);
+                botStates.put(id, State.IDLE);
                 applyVelocityRaw(bot, 0, 0);
                 bot.setSprinting(false);
+                return;
+            }
+        }
+
+        double dx = target.x - bot.getX();
+        double dz = target.z - bot.getZ();
+        double dist2D = Math.sqrt(dx * dx + dz * dz);
+        double dy = Math.abs(bot.getY() - target.y);
+
+        if (dist2D <= 0.25) {
+            if (isInKnockback(bot)) {
+                return;
+            }
+            // Reached horizontal slot: never snap vertically or while airborne
+            applyVelocityRaw(bot, 0, 0);
+            bot.setSprinting(false);
+
+            if (bot.onGround() && dy <= 0.5) {
+                if (dy <= 0.15 && (dist2D > 0.05 || dy > 0.05)) {
+                    AABB targetBox = bot.getDimensions(Pose.STANDING).makeBoundingBox(target.x, target.y, target.z);
+                    if (level.noCollision(targetBox) && isSafeStandingPosition(level, bot, target.x, target.y, target.z)) {
+                        bot.setPos(target.x, target.y, target.z);
+                    }
+                }
+                assembleBlockedTicks.remove(id);
                 bot.setYRot(assemblyYRot);
                 bot.setXRot(0);
                 bot.yHeadRot = assemblyYRot;
                 bot.yBodyRot = assemblyYRot;
+                return;
+            }
+
+            if (!bot.onGround()) {
+                // Let normal gravity finish landing on the validated spot
+                return;
+            }
+
+            // Grounded at target XZ but on a different floor (e.g. under/above a platform)
+            int blocked = assembleBlockedTicks.merge(id, 1, Integer::sum);
+            if (blocked > 40) {
+                Godeyearmy.LOGGER.warn("Bot {} reached formation XZ ({}, {}) at unreachable elevation (botY={}, targetY={}); stopping safely.",
+                        bot.getName().getString(), target.x, target.z, bot.getY(), target.y);
+                formationTargets.remove(id);
+                assembleBlockedTicks.remove(id);
+                botStates.put(id, State.IDLE);
+            }
+            return;
+        }
+
+        if (isInKnockback(bot)) {
+            return;
+        }
+
+        Vec3 dir2D = new Vec3(dx / dist2D, 0, dz / dist2D);
+        double speed = dist2D > 10.0 ? 0.35 : 0.25;
+        bot.setSprinting(dist2D > 10.0);
+
+        boolean moved = moveSafelyWithSteering(bot, level, dir2D.x, dir2D.z, speed, dist2D);
+        if (moved) {
+            assembleBlockedTicks.put(id, 0);
+            bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.add(0, 1.6, 0));
+            if (bot.horizontalCollision && bot.onGround() && canSafelyStepUp(bot, level, dir2D.x, dir2D.z)) {
+                tryJump(bot);
             }
         } else {
-            handleIdle(bot);
+            bot.setSprinting(false);
+            int blocked = assembleBlockedTicks.merge(id, 1, Integer::sum);
+            if (blocked > 40) {
+                Godeyearmy.LOGGER.warn("Bot {} could not find a safe route to formation target {}; stopping safely.",
+                        bot.getName().getString(), target);
+                formationTargets.remove(id);
+                assembleBlockedTicks.remove(id);
+                botStates.put(id, State.IDLE);
+            }
         }
     }
 
     public static void handleIdle(ServerPlayer bot) {
-        bot.setDeltaMovement(0, bot.getDeltaMovement().y, 0);
+        applyVelocityRaw(bot, 0, 0);
         if (forcedLookTargets.containsKey(bot.getUUID())) {
             bot.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, forcedLookTargets.get(bot.getUUID()));
             return;
@@ -163,7 +279,7 @@ public class ArmyAI {
             applySafeVelocity(bot, Math.cos(angle) * speed + separation.x, Math.sin(angle) * speed + separation.z);
             Vec3 lookPos = bot.position().add(Math.cos(angle) * 5, 0, Math.sin(angle) * 5);
             bot.lookAt(EntityAnchorArgument.Anchor.EYES, lookPos);
-            if (bot.horizontalCollision && bot.onGround()) bot.jumpFromGround();
+            if (bot.horizontalCollision && bot.onGround()) tryJump(bot);
         } else {
             applyVelocityRaw(bot, 0, 0);
             if (timer % 40 == 0) {
@@ -173,21 +289,416 @@ public class ArmyAI {
         }
     }
 
-    // --- MOVEMENT UTILS ---
+    // --- KNOCKBACK & MOVEMENT UTILS ---
+    public static void onBotKnockback(ServerPlayer bot) {
+        knockbackGraceTicks.put(bot.getUUID(), 14);
+    }
+
+    private static void updateKnockbackState(ServerPlayer bot) {
+        UUID id = bot.getUUID();
+        Integer remaining = knockbackGraceTicks.get(id);
+        if (remaining == null) {
+            return;
+        }
+        if (!bot.isAlive() || bot.isRemoved() || remaining <= 1) {
+            knockbackGraceTicks.remove(id);
+            return;
+        }
+        // Preserve initial impulse through the first physics ticks before checking landing/decay
+        if (remaining <= 11) {
+            boolean landed = bot.onGround();
+            boolean hurtEnded = bot.hurtTime <= 3;
+            boolean slowed = bot.getDeltaMovement().horizontalDistanceSqr() <= 0.025;
+            if (landed && (hurtEnded || slowed)) {
+                knockbackGraceTicks.remove(id);
+                return;
+            }
+        }
+        knockbackGraceTicks.put(id, remaining - 1);
+    }
+
+    public static boolean isInKnockback(ServerPlayer bot) {
+        return bot.hurtMarked || knockbackGraceTicks.containsKey(bot.getUUID());
+    }
+
+    public static void tryJump(ServerPlayer bot) {
+        if (!isInKnockback(bot) && bot.onGround()) {
+            bot.jumpFromGround();
+        }
+    }
+
+    public static void cleanupBot(UUID botId) {
+        if (botId == null) {
+            return;
+        }
+        knockbackGraceTicks.remove(botId);
+        equippedBots.remove(botId);
+        botTargets.remove(botId);
+        botStates.remove(botId);
+        botClasses.remove(botId);
+        formationTargets.remove(botId);
+        forcedLookTargets.remove(botId);
+        assembleTurnPreference.remove(botId);
+        assembleBlockedTicks.remove(botId);
+        windChargeCooldowns.remove(botId);
+        blockPlaceCooldowns.remove(botId);
+        pearlCooldowns.remove(botId);
+        potionCooldowns.remove(botId);
+        lastPositions.remove(botId);
+        stuckTicks.remove(botId);
+    }
+
     public static void applyVelocityRaw(ServerPlayer bot, double x, double z) {
+        if (isInKnockback(bot)) {
+            return;
+        }
         Vec3 current = bot.getDeltaMovement();
         bot.setDeltaMovement(x, current.y, z);
     }
 
     private static void applySafeVelocity(ServerPlayer bot, double x, double z) {
-        if (x == 0 && z == 0) { bot.setDeltaMovement(0, bot.getDeltaMovement().y, 0); return; }
-        Vec3 currentPos = bot.position();
-        Vec3 moveVec = new Vec3(x, 0, z).normalize().scale(1.0);
-        BlockPos nextBlockPos = BlockPos.containing(currentPos.add(moveVec));
-        BlockPos groundBelowNext = nextBlockPos.below();
-        boolean isLedge = bot.level().getBlockState(groundBelowNext).isAir() && bot.onGround();
-        if (isLedge) { bot.setDeltaMovement(0, bot.getDeltaMovement().y, 0); }
-        else { bot.setDeltaMovement(x, bot.getDeltaMovement().y, z); }
+        if (isInKnockback(bot)) {
+            return;
+        }
+        if (x == 0 && z == 0) {
+            bot.setDeltaMovement(0, bot.getDeltaMovement().y, 0);
+            return;
+        }
+        if (!(bot.level() instanceof ServerLevel level)) {
+            bot.setDeltaMovement(x, bot.getDeltaMovement().y, z);
+            return;
+        }
+        if (isHorizontalMoveSafe(bot, level, x, z, 0.95)) {
+            bot.setDeltaMovement(x, bot.getDeltaMovement().y, z);
+        } else {
+            bot.setDeltaMovement(0, bot.getDeltaMovement().y, 0);
+        }
+    }
+
+    private static boolean moveSafelyWithSteering(ServerPlayer bot, ServerLevel level, double dirX, double dirZ, double speed, double distToTarget) {
+        double maxLookahead = Math.min(0.95, Math.max(0.25, distToTarget));
+        if (isHorizontalMoveSafe(bot, level, dirX * speed, dirZ * speed, maxLookahead)) {
+            applyVelocityRaw(bot, dirX * speed, dirZ * speed);
+            return true;
+        }
+
+        UUID id = bot.getUUID();
+        int prefSign = assembleTurnPreference.getOrDefault(id, 1);
+        double[] angleDegrees = {25, 50, 75, 100};
+
+        for (double deg : angleDegrees) {
+            for (int i = 0; i < 2; i++) {
+                int sign = (i == 0) ? prefSign : -prefSign;
+                double rad = Math.toRadians(deg * sign);
+                double cos = Math.cos(rad);
+                double sin = Math.sin(rad);
+                double sx = dirX * cos - dirZ * sin;
+                double sz = dirX * sin + dirZ * cos;
+                if (isHorizontalMoveSafe(bot, level, sx * speed, sz * speed, 0.95)) {
+                    assembleTurnPreference.put(id, sign);
+                    applyVelocityRaw(bot, sx * speed, sz * speed);
+                    return true;
+                }
+            }
+        }
+
+        applyVelocityRaw(bot, 0, 0);
+        return false;
+    }
+
+    private static boolean isHorizontalMoveSafe(ServerPlayer bot, ServerLevel level, double velX, double velZ, double maxLookahead) {
+        double horizSq = velX * velX + velZ * velZ;
+        if (horizSq < 1.0E-8) {
+            return true;
+        }
+
+        double len = Math.sqrt(horizSq);
+        double nx = velX / len;
+        double nz = velZ / len;
+        boolean allowWaterEntry = level.containsAnyLiquid(bot.getBoundingBox());
+        int effectiveMaxDrop = (!bot.onGround() && bot.fallDistance > 0.5f) ? 0 : MAX_SAFE_DROP;
+
+        double firstLookahead = Math.min(0.45, maxLookahead);
+        double[] lookaheads = (maxLookahead > firstLookahead + 0.05)
+                ? new double[]{firstLookahead, maxLookahead}
+                : new double[]{maxLookahead};
+        for (double dist : lookaheads) {
+            double checkX = bot.getX() + nx * dist;
+            double checkZ = bot.getZ() + nz * dist;
+            if (!isFootprintTraversable(level, bot, checkX, bot.getY(), checkZ, effectiveMaxDrop, allowWaterEntry)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isFootprintTraversable(ServerLevel level, ServerPlayer bot, double x, double currentY, double z, int maxDrop, boolean allowWaterEntry) {
+        double centerStandY = findTraversableSurfaceY(level, x, currentY, z, maxDrop, allowWaterEntry);
+        if (Double.isNaN(centerStandY)) {
+            return false;
+        }
+
+        AABB box = bot.getDimensions(Pose.STANDING).makeBoundingBox(x, centerStandY, z);
+        if (!level.noCollision(box)) {
+            return false;
+        }
+        if (hasHazardInBox(level, box.inflate(0.05, 0.0, 0.05), allowWaterEntry)) {
+            return false;
+        }
+
+        double r = 0.25;
+        double[][] corners = {
+                {x - r, z - r},
+                {x + r, z - r},
+                {x - r, z + r},
+                {x + r, z + r}
+        };
+        for (double[] corner : corners) {
+            double cornerY = findTraversableSurfaceY(level, corner[0], centerStandY, corner[1], maxDrop, allowWaterEntry);
+            if (Double.isNaN(cornerY)) {
+                return false;
+            }
+            if (hasHazardAtColumn(level, corner[0], centerStandY, corner[1], allowWaterEntry)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static double findTraversableSurfaceY(ServerLevel level, double x, double refY, double z, int maxDrop, boolean allowWaterEntry) {
+        int baseSupportY = Mth.floor(refY - 0.05);
+        for (int dy = 1; dy >= -maxDrop; dy--) {
+            int supportY = baseSupportY + dy;
+            BlockPos supportPos = BlockPos.containing(x, supportY, z);
+            BlockState supportState = level.getBlockState(supportPos);
+            if (isDamagingBlock(supportState)) {
+                continue;
+            }
+            if (!allowWaterEntry && !supportState.getFluidState().isEmpty()) {
+                continue;
+            }
+            VoxelShape shape = supportState.getCollisionShape(level, supportPos);
+            if (shape.isEmpty()) {
+                continue;
+            }
+            double topOffset = shape.max(Direction.Axis.Y);
+            if (topOffset <= 0.0 || topOffset > 1.0) {
+                continue;
+            }
+            double standY = supportY + topOffset;
+            if (!hasHazardAtColumn(level, x, standY, z, allowWaterEntry)) {
+                return standY;
+            }
+        }
+        return Double.NaN;
+    }
+
+    private static boolean canSafelyStepUp(ServerPlayer bot, ServerLevel level, double dirX, double dirZ) {
+        double aheadX = bot.getX() + dirX * 0.75;
+        double aheadZ = bot.getZ() + dirZ * 0.75;
+        int nextSupportY = Mth.floor(bot.getY() - 0.05) + 1;
+        double stepY = findValidFloorTopY(level, aheadX, nextSupportY, aheadZ);
+        if (Double.isNaN(stepY)) {
+            return false;
+        }
+        if (stepY - bot.getY() > 1.05 || stepY - bot.getY() < 0.25) {
+            return false;
+        }
+        return isSafeStandingPosition(level, bot, aheadX, stepY, aheadZ);
+    }
+
+    public static boolean isHazardousBlock(BlockState state) {
+        if (!state.getFluidState().isEmpty()) {
+            return true;
+        }
+        return isDamagingBlock(state);
+    }
+
+    private static boolean isDamagingBlock(BlockState state) {
+        if (state.getFluidState().is(FluidTags.LAVA)) {
+            return true;
+        }
+        return state.is(BlockTags.FIRE)
+                || state.is(BlockTags.CAMPFIRES)
+                || state.is(Blocks.LAVA)
+                || state.is(Blocks.LAVA_CAULDRON)
+                || state.is(Blocks.MAGMA_BLOCK)
+                || state.is(Blocks.CACTUS)
+                || state.is(Blocks.POWDER_SNOW)
+                || state.is(Blocks.POWDER_SNOW_CAULDRON)
+                || state.is(Blocks.SWEET_BERRY_BUSH)
+                || state.is(Blocks.WITHER_ROSE)
+                || state.is(Blocks.POINTED_DRIPSTONE)
+                || state.is(Blocks.COBWEB);
+    }
+
+    private static boolean hasHazardInBox(ServerLevel level, AABB box, boolean allowWater) {
+        if (!allowWater && level.containsAnyLiquid(box)) {
+            return true;
+        }
+        int minX = Mth.floor(box.minX);
+        int maxX = Mth.floor(box.maxX);
+        int minY = Mth.floor(box.minY);
+        int maxY = Mth.floor(box.maxY - 1.0E-4);
+        int minZ = Mth.floor(box.minZ);
+        int maxZ = Mth.floor(box.maxZ);
+
+        for (int bx = minX; bx <= maxX; bx++) {
+            for (int by = minY; by <= maxY; by++) {
+                for (int bz = minZ; bz <= maxZ; bz++) {
+                    BlockState state = level.getBlockState(new BlockPos(bx, by, bz));
+                    if (allowWater ? isDamagingBlock(state) : isHazardousBlock(state)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasHazardAtColumn(ServerLevel level, double x, double standY, double z, boolean allowWater) {
+        BlockPos feetPos = BlockPos.containing(x, standY + 0.05, z);
+        BlockPos headPos = BlockPos.containing(x, standY + 1.05, z);
+        BlockState feetState = level.getBlockState(feetPos);
+        BlockState headState = level.getBlockState(headPos);
+        if (allowWater) {
+            return isDamagingBlock(feetState) || isDamagingBlock(headState);
+        }
+        return isHazardousBlock(feetState) || isHazardousBlock(headState);
+    }
+
+    private static double findValidFloorTopY(ServerLevel level, double x, int supportY, double z) {
+        BlockPos supportPos = BlockPos.containing(x, supportY, z);
+        BlockState supportState = level.getBlockState(supportPos);
+        if (isHazardousBlock(supportState)) {
+            return Double.NaN;
+        }
+        VoxelShape shape = supportState.getCollisionShape(level, supportPos);
+        if (shape.isEmpty()) {
+            return Double.NaN;
+        }
+        double topOffset = shape.max(Direction.Axis.Y);
+        if (topOffset <= 0.0 || topOffset > 1.0) {
+            return Double.NaN;
+        }
+        return supportY + topOffset;
+    }
+
+    public static boolean isSafeStandingPosition(ServerLevel level, ServerPlayer bot, double x, double y, double z) {
+        AABB box = bot.getDimensions(Pose.STANDING).makeBoundingBox(x, y, z);
+        if (!level.noCollision(box)) {
+            return false;
+        }
+        if (hasHazardInBox(level, box.inflate(0.05, 0.0, 0.05), false)) {
+            return false;
+        }
+
+        int centerSupportY = Mth.floor(y - 0.05);
+        double centerTopY = findValidFloorTopY(level, x, centerSupportY, z);
+        if (Double.isNaN(centerTopY) || Math.abs(centerTopY - y) > 0.15) {
+            return false;
+        }
+
+        double r = 0.25;
+        double[][] corners = {
+                {x - r, z - r},
+                {x + r, z - r},
+                {x - r, z + r},
+                {x + r, z + r}
+        };
+        for (double[] corner : corners) {
+            double cornerY = findTraversableSurfaceY(level, corner[0], y, corner[1], MAX_SAFE_DROP, false);
+            if (Double.isNaN(cornerY)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static double findSafeColumnElevation(ServerLevel level, ServerPlayer bot, double x, double z, double refY, int verticalRange) {
+        int baseSupportY = Mth.floor(refY - 0.05);
+        for (int offset = 0; offset <= verticalRange; offset++) {
+            int[] deltas = (offset == 0) ? new int[]{0} : new int[]{-offset, offset};
+            for (int dy : deltas) {
+                double standY = findValidFloorTopY(level, x, baseSupportY + dy, z);
+                if (!Double.isNaN(standY) && isSafeStandingPosition(level, bot, x, standY, z)) {
+                    return standY;
+                }
+            }
+        }
+        return Double.NaN;
+    }
+
+    private static Vec3 findSafeFormationTarget(ServerLevel level, ServerPlayer bot, double idealX, double refY, double idealZ, Set<BlockPos> claimedBlocks) {
+        double exactY = findSafeColumnElevation(level, bot, idealX, idealZ, refY, VERTICAL_SEARCH_RANGE);
+        if (!Double.isNaN(exactY)) {
+            BlockPos claimedKey = BlockPos.containing(idealX, exactY, idealZ);
+            if (claimedBlocks == null || claimedBlocks.add(claimedKey)) {
+                return new Vec3(idealX, exactY, idealZ);
+            }
+        }
+
+        BlockPos idealBlock = BlockPos.containing(idealX, refY, idealZ);
+        double centerX = idealBlock.getX() + 0.5;
+        double centerZ = idealBlock.getZ() + 0.5;
+        double centeredY = findSafeColumnElevation(level, bot, centerX, centerZ, refY, VERTICAL_SEARCH_RANGE);
+        if (!Double.isNaN(centeredY)) {
+            BlockPos claimedKey = BlockPos.containing(centerX, centeredY, centerZ);
+            if (claimedBlocks == null || claimedBlocks.add(claimedKey)) {
+                return new Vec3(centerX, centeredY, centerZ);
+            }
+        }
+
+        for (int radius = 1; radius <= FALLBACK_RADIUS; radius++) {
+            List<int[]> ringOffsets = new ArrayList<>();
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) == radius) {
+                        ringOffsets.add(new int[]{dx, dz});
+                    }
+                }
+            }
+            ringOffsets.sort(Comparator.comparingInt(o -> o[0] * o[0] + o[1] * o[1]));
+
+            Vec3 bestInRing = null;
+            double bestElevDiff = Double.MAX_VALUE;
+            BlockPos bestKey = null;
+
+            for (int[] offset : ringOffsets) {
+                double cx = idealBlock.getX() + offset[0] + 0.5;
+                double cz = idealBlock.getZ() + offset[1] + 0.5;
+                double cy = findSafeColumnElevation(level, bot, cx, cz, refY, VERTICAL_SEARCH_RANGE);
+                if (Double.isNaN(cy)) {
+                    continue;
+                }
+                BlockPos key = BlockPos.containing(cx, cy, cz);
+                if (claimedBlocks != null && claimedBlocks.contains(key)) {
+                    continue;
+                }
+                double elevDiff = Math.abs(cy - refY);
+                if (elevDiff < bestElevDiff) {
+                    bestElevDiff = elevDiff;
+                    bestInRing = new Vec3(cx, cy, cz);
+                    bestKey = key;
+                    if (elevDiff <= 1.0) {
+                        break;
+                    }
+                }
+            }
+
+            if (bestInRing != null) {
+                if (claimedBlocks != null && bestKey != null) {
+                    claimedBlocks.add(bestKey);
+                }
+                return bestInRing;
+            }
+        }
+
+        // Last-resort pass allowing shared safe blocks if army size exceeds unique nearby safe blocks
+        if (claimedBlocks != null) {
+            return findSafeFormationTarget(level, bot, idealX, refY, idealZ, null);
+        }
+        return null;
     }
 
     public static Vec3 getSeparation(ServerPlayer bot) {
@@ -236,78 +747,96 @@ public class ArmyAI {
     }
 
     // --- GEAR LOGIC (Hotbar Updated) ---
-    public static void equipBot(ServerPlayer bot, String helmetMat, String chestplateMat, String leggingsMat, String bootsMat, String swordMat, boolean maxEnchantArmor, boolean randomProt, boolean enchantSword) {
-        if (!(bot.level() instanceof ServerLevel world)) return;
-        
-        bot.setGameMode(net.minecraft.world.level.GameType.SURVIVAL);
-        
-        Registry<Enchantment> registry = world.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
-
-        ArmyConfig.BotClass bClass = botClasses.getOrDefault(bot.getUUID(), ArmyConfig.BotClass.CLASSIC);
-        boolean isShieldUser;
-        if (bClass == ArmyConfig.BotClass.SWORD || bClass == ArmyConfig.BotClass.CRYSTAL || bClass == ArmyConfig.BotClass.GROUND_MACE || bClass == ArmyConfig.BotClass.ELYTRA_MACE) {
-            isShieldUser = false;
-        } else if (bClass == ArmyConfig.BotClass.AXE) {
-            isShieldUser = true;
-        } else {
-            isShieldUser = (Math.abs(bot.getUUID().hashCode()) % 2) == 0;
+    public static BotGearConfig getRepresentativeGearConfig(ArmyConfig config) {
+        if (config == null) {
+            return new BotGearConfig("diamond", "diamond", "diamond", "diamond", "diamond", true, false, true);
         }
+        return switch (config.currentDifficulty) {
+            case NOOB -> new BotGearConfig("diamond", "diamond", "diamond", "diamond", "diamond", false, false, false);
+            case EASY -> new BotGearConfig("diamond", "diamond", "diamond", "diamond", "diamond", false, true, false);
+            case MEDIUM, HARD -> new BotGearConfig("diamond", "diamond", "diamond", "diamond", "diamond", true, false, true);
+            case ANUBIS -> new BotGearConfig("netherite", "netherite", "netherite", "netherite", "netherite", true, false, true);
+            case CUSTOM -> new BotGearConfig(
+                    config.customSettings.helmetMaterial,
+                    config.customSettings.chestplateMaterial,
+                    config.customSettings.leggingsMaterial,
+                    config.customSettings.bootsMaterial,
+                    config.customSettings.swordMaterial,
+                    config.customSettings.prot4,
+                    config.customSettings.randomProt,
+                    config.customSettings.sharp5
+            );
+        };
+    }
 
+    public static ItemStack[] createDefaultLoadoutForEditor(HolderLookup.Provider registries, ArmyConfig.BotClass bClass, ArmyConfig config) {
+        boolean isShieldUser = (bClass == ArmyConfig.BotClass.AXE || bClass == ArmyConfig.BotClass.CLASSIC);
+        return generateDefaultLoadout(registries, bClass, getRepresentativeGearConfig(config), isShieldUser, true);
+    }
+
+    public static ItemStack[] generateDefaultLoadout(HolderLookup.Provider registries, ArmyConfig.BotClass bClass, BotGearConfig gear, boolean isShieldUser, boolean deterministic) {
+        ItemStack[] layout = BotInventoryManager.createEmptyLayout();
+        HolderLookup<Enchantment> registry = registries.lookupOrThrow(Registries.ENCHANTMENT);
+
+        int totalTotems = ArmyConfigManager.getConfig().getTotemCount(bClass);
+        int reserveTotems;
         if (isShieldUser) {
-            bot.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+            layout[BotInventoryManager.OFFHAND_SLOT] = new ItemStack(Items.SHIELD);
+            reserveTotems = totalTotems;
+        } else if (totalTotems > 0) {
+            layout[BotInventoryManager.OFFHAND_SLOT] = new ItemStack(Items.TOTEM_OF_UNDYING);
+            reserveTotems = totalTotems - 1;
         } else {
-            bot.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.TOTEM_OF_UNDYING));
+            layout[BotInventoryManager.OFFHAND_SLOT] = ItemStack.EMPTY;
+            reserveTotems = 0;
         }
 
         // Armor
-        ItemStack helmet = new ItemStack(getArmorItem(helmetMat, EquipmentSlot.HEAD));
-        ItemStack chest = new ItemStack(getArmorItem(chestplateMat, EquipmentSlot.CHEST));
-        ItemStack legs = new ItemStack(getArmorItem(leggingsMat, EquipmentSlot.LEGS));
-        ItemStack boots = new ItemStack(getArmorItem(bootsMat, EquipmentSlot.FEET));
+        ItemStack helmet = new ItemStack(getArmorItem(gear.helmet(), EquipmentSlot.HEAD));
+        ItemStack chest = new ItemStack(getArmorItem(gear.chestplate(), EquipmentSlot.CHEST));
+        ItemStack legs = new ItemStack(getArmorItem(gear.leggings(), EquipmentSlot.LEGS));
+        ItemStack boots = new ItemStack(getArmorItem(gear.boots(), EquipmentSlot.FEET));
 
-        if (maxEnchantArmor) {
+        if (gear.maxEnchantArmor()) {
             addEnchants(helmet, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, 4), new EnchData(Enchantments.UNBREAKING, 3) });
             addEnchants(chest, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, 4), new EnchData(Enchantments.UNBREAKING, 3) });
             addEnchants(legs, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, 4), new EnchData(Enchantments.UNBREAKING, 3) });
             addEnchants(boots, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, 4), new EnchData(Enchantments.UNBREAKING, 3) });
-        } else if (randomProt) {
-            int protLevel = random.nextBoolean() ? 3 : 2;
+        } else if (gear.randomProt()) {
+            int protLevel = deterministic ? 3 : (random.nextBoolean() ? 3 : 2);
             addEnchants(helmet, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, protLevel) });
             addEnchants(chest, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, protLevel) });
             addEnchants(legs, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, protLevel) });
             addEnchants(boots, registry, new EnchData[] { new EnchData(Enchantments.PROTECTION, protLevel) });
         }
 
-        bot.setItemSlot(EquipmentSlot.HEAD, helmet);
-        bot.setItemSlot(EquipmentSlot.CHEST, chest);
-        bot.setItemSlot(EquipmentSlot.LEGS, legs);
-        bot.setItemSlot(EquipmentSlot.FEET, boots);
+        layout[BotInventoryManager.HELMET_SLOT] = helmet;
+        layout[BotInventoryManager.CHEST_SLOT] = chest;
+        layout[BotInventoryManager.LEGS_SLOT] = legs;
+        layout[BotInventoryManager.BOOTS_SLOT] = boots;
 
-        // --- HOTBAR ---
         // 0: Main Weapon
-        net.minecraft.world.item.Item mainWeaponItem = getSwordItem(swordMat);
+        Item mainWeaponItem = getSwordItem(gear.sword());
         EnchData[] weaponEnchants = new EnchData[] { new EnchData(Enchantments.SHARPNESS, 5) };
-
 
         ItemStack mainWeapon = new ItemStack(mainWeaponItem);
         if (bClass == ArmyConfig.BotClass.CRYSTAL) {
-            // MUST HAVE KNOCKBACK I
-            if (enchantSword) {
+            if (gear.enchantSword()) {
                 weaponEnchants = new EnchData[] { new EnchData(Enchantments.SHARPNESS, 5), new EnchData(Enchantments.KNOCKBACK, 1) };
             } else {
                 weaponEnchants = new EnchData[] { new EnchData(Enchantments.KNOCKBACK, 1) };
             }
             addEnchants(mainWeapon, registry, weaponEnchants);
-        } else if (enchantSword || mainWeaponItem != getSwordItem(swordMat)) {
+        } else if (gear.enchantSword()) {
             addEnchants(mainWeapon, registry, weaponEnchants);
         }
-        bot.getInventory().setItem(0, mainWeapon);
+        layout[0] = mainWeapon;
 
         // 1: Gapples
-        bot.getInventory().setItem(1, new ItemStack(Items.GOLDEN_APPLE, 64));
+        layout[1] = new ItemStack(Items.GOLDEN_APPLE, 64);
 
         // 2: Wind Charges
-        bot.getInventory().setItem(2, new ItemStack(Items.WIND_CHARGE, 64));
+        layout[2] = new ItemStack(Items.WIND_CHARGE, 64);
 
         // 3: Pickaxe
         ItemStack pick = new ItemStack(Items.DIAMOND_PICKAXE);
@@ -315,7 +844,7 @@ public class ArmyAI {
                 new EnchData(Enchantments.UNBREAKING, 3), new EnchData(Enchantments.MENDING, 1),
                 new EnchData(Enchantments.EFFICIENCY, 5), new EnchData(Enchantments.SILK_TOUCH, 1)
         });
-        bot.getInventory().setItem(3, pick);
+        layout[3] = pick;
 
         // 4: Axe / Mace
         if (bClass == ArmyConfig.BotClass.GROUND_MACE || bClass == ArmyConfig.BotClass.ELYTRA_MACE) {
@@ -323,64 +852,266 @@ public class ArmyAI {
             addEnchants(mace, registry, new EnchData[] {
                     new EnchData(Enchantments.DENSITY, 3), new EnchData(Enchantments.UNBREAKING, 3)
             });
-            bot.getInventory().setItem(4, mace);
+            layout[4] = mace;
         } else {
             ItemStack axe = new ItemStack(Items.DIAMOND_AXE);
             addEnchants(axe, registry, new EnchData[] {
                     new EnchData(Enchantments.SHARPNESS, 5), new EnchData(Enchantments.UNBREAKING, 3),
                     new EnchData(Enchantments.MENDING, 1)
             });
-            bot.getInventory().setItem(4, axe);
+            layout[4] = axe;
         }
 
         // 5: Ender Pearls (For Escape)
-        bot.getInventory().setItem(5, new ItemStack(Items.ENDER_PEARL, 16));
+        layout[5] = new ItemStack(Items.ENDER_PEARL, 16);
 
         // 8: Obsidian (For Block Boost)
-        bot.getInventory().setItem(8, new ItemStack(Items.OBSIDIAN, 64));
+        layout[8] = new ItemStack(Items.OBSIDIAN, 64);
 
         // Inventory Extras
-        bot.getInventory().setItem(13, new ItemStack(Items.TOTEM_OF_UNDYING, 64));
-        bot.getInventory().setItem(14, new ItemStack(Items.WATER_BUCKET, 1));
-        bot.getInventory().setItem(15, new ItemStack(Items.COBWEB, 64));
+        layout[13] = reserveTotems > 0 ? new ItemStack(Items.TOTEM_OF_UNDYING, reserveTotems) : ItemStack.EMPTY;
+        layout[14] = new ItemStack(Items.WATER_BUCKET, 1);
+        layout[15] = new ItemStack(Items.COBWEB, 64);
 
         if (bClass == ArmyConfig.BotClass.CRYSTAL) {
-            bot.getInventory().setItem(7, new ItemStack(Items.END_CRYSTAL, 64));
+            layout[7] = new ItemStack(Items.END_CRYSTAL, 64);
         } else if (bClass == ArmyConfig.BotClass.SWORD) {
-            bot.getInventory().setItem(6, createPotion(Potions.STRONG_SWIFTNESS, 64));
-            bot.getInventory().setItem(7, createPotion(Potions.STRONG_STRENGTH, 64));
+            layout[6] = createPotion(Potions.STRONG_SWIFTNESS, 64);
+            layout[7] = createPotion(Potions.STRONG_STRENGTH, 64);
         } else if (bClass == ArmyConfig.BotClass.ELYTRA_MACE) {
-            bot.getInventory().setItem(6, new ItemStack(Items.FIREWORK_ROCKET, 64));
-            // Keep chestplate equipped normally. Put Elytra in inventory to be swapped dynamically.
+            layout[6] = new ItemStack(Items.FIREWORK_ROCKET, 64);
             ItemStack elytra = new ItemStack(Items.ELYTRA);
             addEnchants(elytra, registry, new EnchData[] { new EnchData(Enchantments.UNBREAKING, 3), new EnchData(Enchantments.MENDING, 1) });
-            bot.getInventory().setItem(9, elytra);
+            layout[9] = elytra;
         } else if (bClass == ArmyConfig.BotClass.MINECART) {
             ItemStack flameBow = new ItemStack(Items.BOW);
-            addEnchants(flameBow, registry, new EnchData[] { 
-                new EnchData(Enchantments.FLAME, 1), 
+            addEnchants(flameBow, registry, new EnchData[] {
+                new EnchData(Enchantments.FLAME, 1),
                 new EnchData(Enchantments.INFINITY, 1),
                 new EnchData(Enchantments.POWER, 5)
             });
-            bot.getInventory().setItem(6, flameBow);
-            bot.getInventory().setItem(7, new ItemStack(Items.TNT_MINECART, 64)); // Hotbar stack
-            bot.getInventory().setItem(8, new ItemStack(Items.RAIL, 64)); // Hotbar stack
-            bot.getInventory().setItem(3, new ItemStack(Items.COBBLESTONE, 64)); // Blocks in hotbar
-            bot.getInventory().setItem(16, new ItemStack(Items.ARROW, 1)); // Give arrow for infinity
-            
-            // Backup stacks in main inventory so they rarely run out
-            bot.getInventory().setItem(9, new ItemStack(Items.TNT_MINECART, 64));
-            bot.getInventory().setItem(10, new ItemStack(Items.TNT_MINECART, 64));
-            bot.getInventory().setItem(11, new ItemStack(Items.TNT_MINECART, 64));
-            bot.getInventory().setItem(12, new ItemStack(Items.RAIL, 64));
+            layout[6] = flameBow;
+            layout[7] = new ItemStack(Items.TNT_MINECART, 64);
+            layout[8] = new ItemStack(Items.RAIL, 64);
+            layout[3] = new ItemStack(Items.COBBLESTONE, 64);
+            layout[16] = new ItemStack(Items.ARROW, 1);
+
+            layout[9] = new ItemStack(Items.TNT_MINECART, 64);
+            layout[10] = new ItemStack(Items.TNT_MINECART, 64);
+            layout[11] = new ItemStack(Items.TNT_MINECART, 64);
+            layout[12] = new ItemStack(Items.RAIL, 64);
         }
 
-        setSelectedSlot(bot, 0);
+        return layout;
+    }
+
+    public static void equipBot(ServerPlayer bot, String helmetMat, String chestplateMat, String leggingsMat, String bootsMat, String swordMat, boolean maxEnchantArmor, boolean randomProt, boolean enchantSword) {
+        if (!(bot.level() instanceof ServerLevel world)) return;
+
+        bot.setGameMode(net.minecraft.world.level.GameType.SURVIVAL);
+
+        ArmyConfig.BotClass bClass = botClasses.getOrDefault(bot.getUUID(), ArmyConfig.BotClass.CLASSIC);
+        ItemStack[] customLayout = BotInventoryManager.getCustomLayout(world.registryAccess(), bClass);
+
+        ItemStack[] layoutToApply;
+        if (customLayout != null) {
+            layoutToApply = customLayout;
+        } else {
+            boolean isShieldUser;
+            if (bClass == ArmyConfig.BotClass.SWORD || bClass == ArmyConfig.BotClass.CRYSTAL || bClass == ArmyConfig.BotClass.GROUND_MACE || bClass == ArmyConfig.BotClass.ELYTRA_MACE) {
+                isShieldUser = false;
+            } else if (bClass == ArmyConfig.BotClass.AXE) {
+                isShieldUser = true;
+            } else {
+                isShieldUser = (Math.abs(bot.getUUID().hashCode()) % 2) == 0;
+            }
+            BotGearConfig gear = new BotGearConfig(helmetMat, chestplateMat, leggingsMat, bootsMat, swordMat, maxEnchantArmor, randomProt, enchantSword);
+            layoutToApply = generateDefaultLoadout(world.registryAccess(), bClass, gear, isShieldUser, false);
+        }
+
+        for (int i = 0; i < BotInventoryManager.MAIN_SLOTS; i++) {
+            bot.getInventory().setItem(i, layoutToApply[i] == null ? ItemStack.EMPTY : layoutToApply[i].copy());
+        }
+        bot.setItemSlot(EquipmentSlot.HEAD, layoutToApply[BotInventoryManager.HELMET_SLOT] == null ? ItemStack.EMPTY : layoutToApply[BotInventoryManager.HELMET_SLOT].copy());
+        bot.setItemSlot(EquipmentSlot.CHEST, layoutToApply[BotInventoryManager.CHEST_SLOT] == null ? ItemStack.EMPTY : layoutToApply[BotInventoryManager.CHEST_SLOT].copy());
+        bot.setItemSlot(EquipmentSlot.LEGS, layoutToApply[BotInventoryManager.LEGS_SLOT] == null ? ItemStack.EMPTY : layoutToApply[BotInventoryManager.LEGS_SLOT].copy());
+        bot.setItemSlot(EquipmentSlot.FEET, layoutToApply[BotInventoryManager.BOOTS_SLOT] == null ? ItemStack.EMPTY : layoutToApply[BotInventoryManager.BOOTS_SLOT].copy());
+        bot.setItemSlot(EquipmentSlot.OFFHAND, layoutToApply[BotInventoryManager.OFFHAND_SLOT] == null ? ItemStack.EMPTY : layoutToApply[BotInventoryManager.OFFHAND_SLOT].copy());
+
+        if (!selectSwordOrWeapon(bot)) {
+            setSelectedSlot(bot, 0);
+        }
+    }
+
+    // --- INVENTORY LOOKUP HELPERS (Position-Independent) ---
+
+    public static int findItemSlot(ServerPlayer bot, Item item) {
+        return findItemSlot(bot, stack -> stack.is(item));
+    }
+
+    public static int findItemSlot(ServerPlayer bot, Predicate<ItemStack> predicate) {
+        Inventory inv = bot.getInventory();
+        for (int i = 0; i < 36; i++) {
+            ItemStack stack = inv.getItem(i);
+            if (!stack.isEmpty() && predicate.test(stack)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public static int findHotbarSlot(ServerPlayer bot, Predicate<ItemStack> predicate) {
+        Inventory inv = bot.getInventory();
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = inv.getItem(i);
+            if (!stack.isEmpty() && predicate.test(stack)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public static boolean hasItem(ServerPlayer bot, Predicate<ItemStack> predicate) {
+        return findItemSlot(bot, predicate) >= 0;
+    }
+
+    public static boolean selectItem(ServerPlayer bot, Item item) {
+        return selectItem(bot, stack -> stack.is(item));
+    }
+
+    /**
+     * Selects a hotbar slot containing a matching stack. If the stack is in the main inventory (9-35)
+     * and an empty hotbar slot (0-8) exists, moves it there without overwriting any existing hotbar slot.
+     */
+    public static boolean selectItem(ServerPlayer bot, Predicate<ItemStack> predicate) {
+        ItemStack current = bot.getMainHandItem();
+        if (!current.isEmpty() && predicate.test(current)) {
+            return true;
+        }
+
+        int hotbarSlot = findHotbarSlot(bot, predicate);
+        if (hotbarSlot >= 0) {
+            setSelectedSlot(bot, hotbarSlot);
+            return true;
+        }
+
+        Inventory inv = bot.getInventory();
+        for (int i = 9; i < 36; i++) {
+            ItemStack stack = inv.getItem(i);
+            if (!stack.isEmpty() && predicate.test(stack)) {
+                for (int h = 0; h < 9; h++) {
+                    if (inv.getItem(h).isEmpty()) {
+                        inv.setItem(h, stack.copy());
+                        inv.setItem(i, ItemStack.EMPTY);
+                        setSelectedSlot(bot, h);
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+        return false;
+    }
+
+    public static boolean selectSwordOrWeapon(ServerPlayer bot) {
+        if (selectItem(bot, stack -> stack.is(ItemTags.SWORDS))) {
+            return true;
+        }
+        if (selectItem(bot, stack -> stack.is(ItemTags.AXES))) {
+            return true;
+        }
+        return selectItem(bot, stack -> stack.is(Items.MACE));
+    }
+
+    public static boolean selectAxe(ServerPlayer bot) {
+        return selectItem(bot, stack -> stack.is(ItemTags.AXES));
+    }
+
+    public static boolean selectMace(ServerPlayer bot) {
+        return selectItem(bot, Items.MACE);
+    }
+
+    public static boolean selectBow(ServerPlayer bot) {
+        return selectItem(bot, Items.BOW);
+    }
+
+    public static boolean selectFood(ServerPlayer bot) {
+        if (selectItem(bot, Items.GOLDEN_APPLE)) {
+            return true;
+        }
+        return selectItem(bot, Items.ENCHANTED_GOLDEN_APPLE);
+    }
+
+    public static boolean selectBlock(ServerPlayer bot) {
+        if (selectItem(bot, Items.OBSIDIAN)) {
+            return true;
+        }
+        if (selectItem(bot, Items.COBBLESTONE)) {
+            return true;
+        }
+        return selectItem(bot, stack -> stack.getItem() instanceof BlockItem bi
+                && !stack.is(ItemTags.RAILS)
+                && !isHazardousBlock(bi.getBlock().defaultBlockState()));
+    }
+
+    public static boolean selectRail(ServerPlayer bot) {
+        return selectItem(bot, stack -> stack.is(ItemTags.RAILS));
+    }
+
+    public static boolean hasArrows(ServerPlayer bot) {
+        return hasItem(bot, stack -> stack.is(ItemTags.ARROWS));
+    }
+
+    public static boolean selectSplashPotion(ServerPlayer bot, Holder<MobEffect> effect) {
+        return selectItem(bot, stack -> isSplashPotionWithEffect(stack, effect));
+    }
+
+    public static boolean isSplashPotionWithEffect(ItemStack stack, Holder<MobEffect> effect) {
+        if (stack.isEmpty() || !stack.is(Items.SPLASH_POTION)) {
+            return false;
+        }
+        PotionContents contents = stack.get(DataComponents.POTION_CONTENTS);
+        if (contents == null) {
+            return false;
+        }
+        for (MobEffectInstance inst : contents.getAllEffects()) {
+            if (inst.getEffect().equals(effect)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Moves one Totem of Undying from any inventory slot (0-35) to the bot's offhand when the offhand is empty.
+     * Never replaces an existing offhand item (including a shield or active totem) or fabricates totems.
+     */
+    public static void refillTotem(ServerPlayer bot) {
+        ItemStack offhand = bot.getOffhandItem();
+        if (!offhand.isEmpty()) {
+            return;
+        }
+
+        int slot = findItemSlot(bot, Items.TOTEM_OF_UNDYING);
+        if (slot < 0) {
+            return;
+        }
+
+        ItemStack reserve = bot.getInventory().getItem(slot);
+        if (reserve.isEmpty() || !reserve.is(Items.TOTEM_OF_UNDYING)) {
+            return;
+        }
+
+        ItemStack transferred = reserve.split(1);
+        if (reserve.isEmpty()) {
+            bot.getInventory().setItem(slot, ItemStack.EMPTY);
+        }
+        bot.setItemSlot(EquipmentSlot.OFFHAND, transferred);
     }
 
     record EnchData(ResourceKey<Enchantment> key, int level) {}
 
-    private static void addEnchants(ItemStack stack, Registry<Enchantment> registry, EnchData[] enchants) {
+    private static void addEnchants(ItemStack stack, HolderLookup<Enchantment> registry, EnchData[] enchants) {
         ItemEnchantments existing = stack.getOrDefault(DataComponents.ENCHANTMENTS, ItemEnchantments.EMPTY);
         ItemEnchantments.Mutable builder = new ItemEnchantments.Mutable(existing);
         for (EnchData data : enchants) {
@@ -463,6 +1194,8 @@ public class ArmyAI {
     public static void arrangeFormation(net.minecraft.server.level.ServerPlayer commander, java.util.List<net.minecraft.server.level.ServerPlayer> bots, ArmyConfig.AssemblyPattern pattern) {
         if (bots.isEmpty()) return;
         formationTargets.clear();
+        assembleBlockedTicks.clear();
+        assembleTurnPreference.clear();
         Vec3 center = commander.position();
         
         assemblyYRot = commander.getYRot();
@@ -473,6 +1206,7 @@ public class ArmyAI {
         
         double spacing = 2.0;
         int n = bots.size();
+        Set<BlockPos> claimedBlocks = new HashSet<>();
         
         for (int i = 0; i < n; i++) {
             net.minecraft.server.level.ServerPlayer bot = bots.get(i);
@@ -534,22 +1268,20 @@ public class ArmyAI {
                     break;
             }
             
-            Vec3 target = center.add(right.scale(offsetX)).add(dir.scale(offsetZ));
-            
-            // Raycast/Find floor for target
-            net.minecraft.server.level.ServerLevel level = (net.minecraft.server.level.ServerLevel) bot.level();
-            int bestY = (int) center.y;
-            for (int y = (int) center.y + 10; y >= (int) center.y - 10; y--) {
-                net.minecraft.core.BlockPos bp = new net.minecraft.core.BlockPos((int)target.x, y, (int)target.z);
-                if (level.getBlockState(bp).isAir() && !level.getBlockState(bp.below()).isAir()) {
-                    bestY = y;
-                    break;
-                }
+            Vec3 idealPos = center.add(right.scale(offsetX)).add(dir.scale(offsetZ));
+            ServerLevel level = (ServerLevel) bot.level();
+            Vec3 safeTarget = findSafeFormationTarget(level, bot, idealPos.x, center.y, idealPos.z, claimedBlocks);
+
+            if (safeTarget != null) {
+                formationTargets.put(bot.getUUID(), safeTarget);
+                botStates.put(bot.getUUID(), State.ASSEMBLE);
+            } else {
+                Godeyearmy.LOGGER.warn("No safe formation destination found near ({}, {}, {}) for bot {}; keeping bot idle.",
+                        idealPos.x, center.y, idealPos.z, bot.getName().getString());
+                botStates.put(bot.getUUID(), State.IDLE);
+                applyVelocityRaw(bot, 0, 0);
+                bot.setSprinting(false);
             }
-            target = new Vec3(target.x, bestY, target.z);
-            formationTargets.put(bot.getUUID(), target);
         }
-        
-        botStates.replaceAll((k, v) -> State.ASSEMBLE);
     }
 }

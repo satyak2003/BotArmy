@@ -3,7 +3,8 @@
 	"package": "com.godeyearmy.mixin",
 	"compatibilityLevel": "JAVA_21",
 	"mixins": [
-		"CarpetBotMixin"
+		"CarpetBotMixin",
+		"BotKnockbackMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

@@ -38,8 +38,7 @@ public class SwordCombatStrategy implements CombatStrategy {
 
         if ((isStuckInWater || isStuckInHole) && dist > 5.0) {
             long lastPearl = ArmyAI.pearlCooldowns.getOrDefault(bot.getUUID(), 0L);
-            if ((time - lastPearl) > 60) {
-                if (ArmyAI.getSelectedSlot(bot) != 5) ArmyAI.setSelectedSlot(bot, 5);
+            if ((time - lastPearl) > 60 && ArmyAI.selectItem(bot, Items.ENDER_PEARL)) {
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 bot.setXRot(-45.0f);
                 bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
@@ -54,8 +53,7 @@ public class SwordCombatStrategy implements CombatStrategy {
         long lastCharge = ArmyAI.windChargeCooldowns.getOrDefault(bot.getUUID(), 0L);
         boolean canUseCharge = (time - lastCharge) > 40;
 
-        if (yDiff > 2.5 && dist < 5.0 && bot.horizontalCollision && canUseCharge) {
-            if (ArmyAI.getSelectedSlot(bot) != 2) ArmyAI.setSelectedSlot(bot, 2);
+        if (yDiff > 2.5 && dist < 5.0 && bot.horizontalCollision && canUseCharge && ArmyAI.selectItem(bot, Items.WIND_CHARGE)) {
             bot.setXRot(90.0f);
             bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
             bot.swing(InteractionHand.MAIN_HAND);
@@ -63,23 +61,20 @@ public class SwordCombatStrategy implements CombatStrategy {
             return;
         }
 
-        if (bot.getOffhandItem().isEmpty() || bot.getOffhandItem().getItem() != Items.TOTEM_OF_UNDYING) {
-            ItemStack inventoryTotems = bot.getInventory().getItem(13); // Slot 13 has Totems
-            if (inventoryTotems.getItem() == Items.TOTEM_OF_UNDYING && !inventoryTotems.isEmpty()) {
-                bot.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.TOTEM_OF_UNDYING));
-                inventoryTotems.shrink(1);
-            }
-        }
+        ArmyAI.refillTotem(bot);
 
         boolean needsStrength = !bot.hasEffect(net.minecraft.world.effect.MobEffects.STRENGTH);
         boolean needsSpeed = !bot.hasEffect(net.minecraft.world.effect.MobEffects.SPEED);
         long lastPot = ArmyAI.potionCooldowns.getOrDefault(bot.getUUID(), 0L);
 
         if ((needsStrength || needsSpeed) && (time - lastPot) > 20 && bot.onGround() && !lowHealth) {
-            int slotToUse = needsStrength ? 7 : 6;
-            ItemStack pot = bot.getInventory().getItem(slotToUse);
-            if (!pot.isEmpty() && pot.getItem() == Items.SPLASH_POTION) {
-                if (ArmyAI.getSelectedSlot(bot) != slotToUse) ArmyAI.setSelectedSlot(bot, slotToUse);
+            boolean selectedPot = needsStrength
+                    ? ArmyAI.selectSplashPotion(bot, net.minecraft.world.effect.MobEffects.STRENGTH)
+                    : ArmyAI.selectSplashPotion(bot, net.minecraft.world.effect.MobEffects.SPEED);
+            if (!selectedPot && needsStrength && needsSpeed) {
+                selectedPot = ArmyAI.selectSplashPotion(bot, net.minecraft.world.effect.MobEffects.SPEED);
+            }
+            if (selectedPot) {
                 bot.setXRot(90.0f); // Look down
                 bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
                 bot.swing(InteractionHand.MAIN_HAND);
@@ -90,7 +85,7 @@ public class SwordCombatStrategy implements CombatStrategy {
 
         if (lowHealth) {
             if (dist < 3.5) {
-                if (ArmyAI.getSelectedSlot(bot) != 0) ArmyAI.setSelectedSlot(bot, 0);
+                ArmyAI.selectSwordOrWeapon(bot);
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 if (bot.getAttackStrengthScale(0.0f) >= 0.8f) {
                     bot.swing(InteractionHand.MAIN_HAND);
@@ -98,8 +93,9 @@ public class SwordCombatStrategy implements CombatStrategy {
                 }
                 return;
             }
-            if (ArmyAI.getSelectedSlot(bot) != 1) ArmyAI.setSelectedSlot(bot, 1);
-            if (!bot.isUsingItem()) bot.startUsingItem(InteractionHand.MAIN_HAND);
+            if (ArmyAI.selectFood(bot)) {
+                if (!bot.isUsingItem()) bot.startUsingItem(InteractionHand.MAIN_HAND);
+            }
 
             Vec3 awayDir = bot.position().subtract(target.position()).normalize();
             Vec3 lookTarget = bot.position().add(awayDir.scale(5));
@@ -108,11 +104,11 @@ public class SwordCombatStrategy implements CombatStrategy {
             Vec3 sep = ArmyAI.getSeparation(bot);
             ArmyAI.applyVelocityRaw(bot, (awayDir.x + sep.x) * 0.45, (awayDir.z + sep.z) * 0.45);
             bot.setSprinting(true);
-            if (bot.horizontalCollision && bot.onGround()) bot.jumpFromGround();
+            if (bot.horizontalCollision) ArmyAI.tryJump(bot);
             return;
         }
 
-        if (ArmyAI.getSelectedSlot(bot) != 0) ArmyAI.setSelectedSlot(bot, 0);
+        ArmyAI.selectSwordOrWeapon(bot);
         boolean isAttackReady = bot.getAttackStrengthScale(0.0f) >= 1.0f;
 
         bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
@@ -125,13 +121,13 @@ public class SwordCombatStrategy implements CombatStrategy {
             double moveZ = dir.z * 0.28 + separation.z * 0.3 + jitter.z;
             ArmyAI.applyVelocityRaw(bot, moveX, moveZ);
             bot.setSprinting(true);
-            if (bot.horizontalCollision && bot.onGround()) bot.jumpFromGround();
+            if (bot.horizontalCollision) ArmyAI.tryJump(bot);
         } else {
             ArmyAI.applyVelocityRaw(bot, separation.x * 0.15 + jitter.x, separation.z * 0.15 + jitter.z);
             bot.setSprinting(false);
             if (isAttackReady) {
                 if (bot.isBlocking()) bot.stopUsingItem();
-                if (bot.onGround() && ArmyAI.random.nextBoolean()) bot.jumpFromGround();
+                if (ArmyAI.random.nextBoolean()) ArmyAI.tryJump(bot);
                 bot.swing(InteractionHand.MAIN_HAND);
                 bot.attack(target);
             }
@@ -140,17 +136,18 @@ public class SwordCombatStrategy implements CombatStrategy {
         boolean isSweaty = (Math.abs(bot.getUUID().hashCode()) % 4) == 0;
         long lastBlock = ArmyAI.blockPlaceCooldowns.getOrDefault(bot.getUUID(), 0L);
         if (isSweaty && dist > 6.0 && bot.isSprinting() && (time - lastBlock) > 20) {
-            if (bot.onGround() && ArmyAI.random.nextFloat() < 0.15f) {
-                bot.jumpFromGround();
+            if (bot.onGround() && !ArmyAI.isInKnockback(bot) && ArmyAI.random.nextFloat() < 0.15f) {
                 int prevSlot = ArmyAI.getSelectedSlot(bot);
-                ArmyAI.setSelectedSlot(bot, 8);
-                BlockPos placePos = bot.blockPosition().below();
-                if (bot.level().getBlockState(placePos).isAir()) {
-                    bot.gameMode.useItemOn(bot, bot.level(), bot.getMainHandItem(), InteractionHand.MAIN_HAND, new BlockHitResult(Vec3.atCenterOf(placePos), Direction.UP, placePos, false));
-                    bot.swing(InteractionHand.MAIN_HAND);
+                if (ArmyAI.selectBlock(bot)) {
+                    ArmyAI.tryJump(bot);
+                    BlockPos placePos = bot.blockPosition().below();
+                    if (bot.level().getBlockState(placePos).isAir()) {
+                        bot.gameMode.useItemOn(bot, bot.level(), bot.getMainHandItem(), InteractionHand.MAIN_HAND, new BlockHitResult(Vec3.atCenterOf(placePos), Direction.UP, placePos, false));
+                        bot.swing(InteractionHand.MAIN_HAND);
+                    }
+                    ArmyAI.setSelectedSlot(bot, prevSlot);
+                    ArmyAI.blockPlaceCooldowns.put(bot.getUUID(), time);
                 }
-                ArmyAI.setSelectedSlot(bot, prevSlot);
-                ArmyAI.blockPlaceCooldowns.put(bot.getUUID(), time);
             }
         }
     }

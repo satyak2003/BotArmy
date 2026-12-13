@@ -43,14 +43,7 @@ public class CrystalCombatStrategy implements CombatStrategy {
         double dist = bot.distanceTo(target);
         boolean lowHealth = bot.getHealth() < 8.0f;
 
-        // Force Totem in Offhand explicitly
-        if (bot.getOffhandItem().isEmpty() || bot.getOffhandItem().getItem() != Items.TOTEM_OF_UNDYING) {
-            ItemStack inventoryTotems = bot.getInventory().getItem(13); // Slot 13 is Totem from equipBot
-            if (inventoryTotems.getItem() == Items.TOTEM_OF_UNDYING && !inventoryTotems.isEmpty()) {
-                bot.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.TOTEM_OF_UNDYING));
-                inventoryTotems.shrink(1);
-            }
-        }
+        ArmyAI.refillTotem(bot);
 
         // --- MOBILITY & STUCK DETECTION ---
         if (bot.tickCount % 20 == 0) {
@@ -69,9 +62,8 @@ public class CrystalCombatStrategy implements CombatStrategy {
 
         if ((isStuckInWater || isStuckInHole) && dist > 5.0) {
             long lastPearl = ArmyAI.pearlCooldowns.getOrDefault(id, 0L);
-            if ((time - lastPearl) > 60) {
+            if ((time - lastPearl) > 60 && ArmyAI.selectItem(bot, Items.ENDER_PEARL)) {
                 botStates.put(id, CrystalState.IDLE); // Abort any active combo
-                if (ArmyAI.getSelectedSlot(bot) != 5) ArmyAI.setSelectedSlot(bot, 5);
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 bot.setXRot(-45.0f);
                 bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
@@ -86,9 +78,8 @@ public class CrystalCombatStrategy implements CombatStrategy {
         long lastCharge = ArmyAI.windChargeCooldowns.getOrDefault(id, 0L);
         boolean canUseCharge = (time - lastCharge) > 40;
 
-        if (yDiff > 2.5 && dist < 5.0 && bot.horizontalCollision && canUseCharge) {
+        if (yDiff > 2.5 && dist < 5.0 && bot.horizontalCollision && canUseCharge && ArmyAI.selectItem(bot, Items.WIND_CHARGE)) {
             botStates.put(id, CrystalState.IDLE); // Abort any active combo
-            if (ArmyAI.getSelectedSlot(bot) != 2) ArmyAI.setSelectedSlot(bot, 2);
             bot.setXRot(90.0f);
             bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
             bot.swing(InteractionHand.MAIN_HAND);
@@ -100,7 +91,7 @@ public class CrystalCombatStrategy implements CombatStrategy {
         if (lowHealth) {
             botStates.put(id, CrystalState.IDLE);
             if (dist < 3.5) {
-                if (ArmyAI.getSelectedSlot(bot) != 0) ArmyAI.setSelectedSlot(bot, 0);
+                ArmyAI.selectSwordOrWeapon(bot);
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 if (bot.getAttackStrengthScale(0.0f) >= 0.8f) {
                     bot.swing(InteractionHand.MAIN_HAND);
@@ -108,8 +99,9 @@ public class CrystalCombatStrategy implements CombatStrategy {
                 }
                 return;
             }
-            if (ArmyAI.getSelectedSlot(bot) != 1) ArmyAI.setSelectedSlot(bot, 1);
-            if (!bot.isUsingItem()) bot.startUsingItem(InteractionHand.MAIN_HAND);
+            if (ArmyAI.selectFood(bot)) {
+                if (!bot.isUsingItem()) bot.startUsingItem(InteractionHand.MAIN_HAND);
+            }
 
             Vec3 awayDir = bot.position().subtract(target.position()).normalize();
             Vec3 lookTarget = bot.position().add(awayDir.scale(5));
@@ -118,13 +110,13 @@ public class CrystalCombatStrategy implements CombatStrategy {
             Vec3 sep = ArmyAI.getSeparation(bot);
             ArmyAI.applyVelocityRaw(bot, (awayDir.x + sep.x) * 0.45, (awayDir.z + sep.z) * 0.45);
             bot.setSprinting(true);
-            if (bot.horizontalCollision && bot.onGround()) bot.jumpFromGround();
+            if (bot.horizontalCollision) ArmyAI.tryJump(bot);
             return;
         }
 
         // Ensure we are holding Sword unless combo is active
-        if (state != CrystalState.CRYSTAL_COMBO_ACTIVE && ArmyAI.getSelectedSlot(bot) != 0) {
-            ArmyAI.setSelectedSlot(bot, 0);
+        if (state != CrystalState.CRYSTAL_COMBO_ACTIVE) {
+            ArmyAI.selectSwordOrWeapon(bot);
         }
 
         if (state == CrystalState.CRYSTAL_COMBO_ACTIVE) {
@@ -132,7 +124,7 @@ public class CrystalCombatStrategy implements CombatStrategy {
             long startTime = comboStartTimes.getOrDefault(id, 0L);
             if (!target.isAlive() || dist > 6.0 || (time - startTime) > 20) { // 1 sec timeout
                 botStates.put(id, CrystalState.IDLE);
-                ArmyAI.setSelectedSlot(bot, 0);
+                ArmyAI.selectSwordOrWeapon(bot);
                 pendingObsidian.remove(id);
                 return;
             }
@@ -178,14 +170,19 @@ public class CrystalCombatStrategy implements CombatStrategy {
                 } else {
                     // Abort combo - no valid ground placement exists
                     botStates.put(id, CrystalState.IDLE);
-                    ArmyAI.setSelectedSlot(bot, 0);
+                    ArmyAI.selectSwordOrWeapon(bot);
                     return;
                 }
             }
 
             // Step 2: Place Obsidian if needed
             if (!bot.level().getBlockState(obbyPos).is(Blocks.OBSIDIAN)) {
-                if (ArmyAI.getSelectedSlot(bot) != 8) ArmyAI.setSelectedSlot(bot, 8); // Slot 8 is Obsidian
+                if (!ArmyAI.selectItem(bot, Items.OBSIDIAN)) {
+                    botStates.put(id, CrystalState.IDLE);
+                    ArmyAI.selectSwordOrWeapon(bot);
+                    pendingObsidian.remove(id);
+                    return;
+                }
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(obbyPos));
                 bot.gameMode.useItemOn(bot, bot.level(), bot.getMainHandItem(), InteractionHand.MAIN_HAND, new BlockHitResult(Vec3.atCenterOf(obbyPos), Direction.UP, obbyPos.below(), false));
                 bot.swing(InteractionHand.MAIN_HAND);
@@ -195,7 +192,12 @@ public class CrystalCombatStrategy implements CombatStrategy {
             // Step 3: Place Crystal
             List<EndCrystal> crystals = bot.level().getEntitiesOfClass(EndCrystal.class, target.getBoundingBox().inflate(3.0));
             if (crystals.isEmpty()) {
-                if (ArmyAI.getSelectedSlot(bot) != 7) ArmyAI.setSelectedSlot(bot, 7); // Slot 7 is Crystal
+                if (!ArmyAI.selectItem(bot, Items.END_CRYSTAL)) {
+                    botStates.put(id, CrystalState.IDLE);
+                    ArmyAI.selectSwordOrWeapon(bot);
+                    pendingObsidian.remove(id);
+                    return;
+                }
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(obbyPos));
                 bot.gameMode.useItemOn(bot, bot.level(), bot.getMainHandItem(), InteractionHand.MAIN_HAND, new BlockHitResult(Vec3.atCenterOf(obbyPos), Direction.UP, obbyPos, false));
                 bot.swing(InteractionHand.MAIN_HAND);
@@ -205,7 +207,7 @@ public class CrystalCombatStrategy implements CombatStrategy {
             // Step 4: Detonate Crystal
             if (!crystals.isEmpty()) {
                 EndCrystal crystal = crystals.get(0);
-                if (ArmyAI.getSelectedSlot(bot) != 0) ArmyAI.setSelectedSlot(bot, 0);
+                ArmyAI.selectSwordOrWeapon(bot);
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, crystal.position());
                 bot.attack(crystal);
                 bot.swing(InteractionHand.MAIN_HAND);
@@ -227,7 +229,7 @@ public class CrystalCombatStrategy implements CombatStrategy {
                 double moveZ = dir.z * 0.28 + separation.z * 0.3 + jitter.z;
                 ArmyAI.applyVelocityRaw(bot, moveX, moveZ);
                 bot.setSprinting(true);
-                if (bot.horizontalCollision && bot.onGround()) bot.jumpFromGround();
+                if (bot.horizontalCollision) ArmyAI.tryJump(bot);
             } else {
                 ArmyAI.applyVelocityRaw(bot, separation.x * 0.15 + jitter.x, separation.z * 0.15 + jitter.z);
                 bot.setSprinting(false);
@@ -237,10 +239,13 @@ public class CrystalCombatStrategy implements CombatStrategy {
                     if (target.onGround()) {
                         bot.swing(InteractionHand.MAIN_HAND);
                         bot.attack(target);
-                        // Trigger combo immediately after hit
-                        botStates.put(id, CrystalState.CRYSTAL_COMBO_ACTIVE);
-                        comboStartTimes.put(id, time);
-                        pendingObsidian.remove(id);
+                        if (ArmyAI.hasItem(bot, s -> s.is(Items.END_CRYSTAL))
+                                && ArmyAI.hasItem(bot, s -> s.is(Items.OBSIDIAN))) {
+                            // Trigger combo immediately after hit
+                            botStates.put(id, CrystalState.CRYSTAL_COMBO_ACTIVE);
+                            comboStartTimes.put(id, time);
+                            pendingObsidian.remove(id);
+                        }
                     }
                 }
             }

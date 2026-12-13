@@ -18,7 +18,16 @@ public class ArmyConfigManager {
     public static void load() {
         if (CONFIG_FILE.exists()) {
             try (FileReader reader = new FileReader(CONFIG_FILE)) {
-                config = GSON.fromJson(reader, ArmyConfig.class);
+                ArmyConfig loaded = GSON.fromJson(reader, ArmyConfig.class);
+                if (loaded != null) {
+                    if (loaded.customSettings == null) {
+                        loaded.customSettings = new ArmyConfig.CustomDifficulty();
+                    }
+                    if (loaded.classSettings == null) {
+                        loaded.classSettings = new ArmyConfig.ClassSettings();
+                    }
+                    config = loaded;
+                }
             } catch (IOException e) {
                 Godeyearmy.LOGGER.error("Failed to load Army config", e);
             }

@@ -7,6 +7,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 public class ArmyConfigScreen {
     public static Screen create(Screen parent) {
@@ -130,6 +131,15 @@ public class ArmyConfigScreen {
                 .setDefaultValue(0).setMin(0).setMax(1)
                 .setSaveConsumer(newValue -> config.classSettings.minecartCount = newValue).build());
 
+        ConfigCategory totems = builder.getOrCreateCategory(Component.literal("Totem Settings"));
+        addTotemField(totems, entryBuilder, "Classic Bot Totems", config.classSettings.classicTotems, v -> config.classSettings.classicTotems = v);
+        addTotemField(totems, entryBuilder, "Sword Bot Totems", config.classSettings.swordTotems, v -> config.classSettings.swordTotems = v);
+        addTotemField(totems, entryBuilder, "Axe Bot Totems", config.classSettings.axeTotems, v -> config.classSettings.axeTotems = v);
+        addTotemField(totems, entryBuilder, "Ground Mace Bot Totems", config.classSettings.groundMaceTotems, v -> config.classSettings.groundMaceTotems = v);
+        addTotemField(totems, entryBuilder, "Elytra Mace Bot Totems", config.classSettings.elytraMaceTotems, v -> config.classSettings.elytraMaceTotems = v);
+        addTotemField(totems, entryBuilder, "Crystal Bot Totems", config.classSettings.crystalTotems, v -> config.classSettings.crystalTotems = v);
+        addTotemField(totems, entryBuilder, "Minecart Bot Totems", config.classSettings.minecartTotems, v -> config.classSettings.minecartTotems = v);
+
         ConfigCategory formation = builder.getOrCreateCategory(Component.literal("Formation"));
         
         formation.addEntry(entryBuilder.startEnumSelector(Component.literal("Default Assembly Pattern"), ArmyConfig.AssemblyPattern.class, config.defaultAssemblyPattern)
@@ -145,5 +155,15 @@ public class ArmyConfigScreen {
                 .build());
 
         return builder.build();
+    }
+
+    private static void addTotemField(ConfigCategory category, ConfigEntryBuilder entryBuilder, String label, int currentValue, Consumer<Integer> setter) {
+        int clamped = Math.max(0, Math.min(64, currentValue));
+        category.addEntry(entryBuilder.startIntField(Component.literal(label), clamped)
+                .setDefaultValue(4)
+                .setMin(0)
+                .setMax(64)
+                .setSaveConsumer(val -> setter.accept(Math.max(0, Math.min(64, val))))
+                .build());
     }
 }

@@ -12,10 +12,16 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.network.chat.Component;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import carpet.patches.EntityPlayerMPFake;
+import com.godeyearmy.config.UsernameManager;
+import com.godeyearmy.inventory.BotInventorySessionManager;
+import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import net.minecraft.commands.CommandSourceStack;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.arguments.BoolArgumentType;
@@ -26,33 +32,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static net.minecraft.commands.Commands.*;
 
 public class ArmyCommands {
 
-    private static final List<String> FETCHED_NAMES = new ArrayList<>();
-
-    // MASSIVE BACKUP LIST (Your names + Extras)
-    private static final String[] BACKUP_NAMES = {
-            // Your List
-            "Huahwi", "StimpyPvP", "Tayber", "Refraction", "IntelEdits",
-            "Tylarzz", "Nestorio", "Calvin", "Xenogenesis", "SuchSpeed",
-            "Zyph", "tryterror", "Day_Jade4", "Nuisance", "Parrot",
-            "GUAED1", "Lidibug2014", "zyzui", "Viper", "Echo",
-            "Techus_", "TheRealDragon_", "hrfi", "OnlyJelly_", "PyramidKing",
-            "nahfy", "CherriFire", "LK_Dwight", "squors", "Streng",
-            "Samsam101", "Lafyn", "micr0bio", "Caaju", "uncrust",
-            "Oliwwwcia", "Agussw", "herran15", "Sataney"
-    };
+    private static final int NAMES_PAGE_SIZE = 15;
 
     public static void register() {
-        // We still try to fetch, but the backup list is now so big it doesn't matter if it fails
-        fetchRealNames();
-
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
             dispatcher.register(literal("army")
                     .then(literal("spawn")
@@ -166,35 +153,34 @@ public class ArmyCommands {
 
                                         int hardNetheriteCount = 1 + rand.nextInt(3);
 
+                                        Set<String> reservedLower = new HashSet<>();
+                                        for (ServerPlayer connected : server.getPlayerList().getPlayers()) {
+                                            reservedLower.add(connected.getName().getString().toLowerCase(Locale.ROOT));
+                                        }
+                                        for (String pending : ArmyAI.pendingBotClasses.keySet()) {
+                                            reservedLower.add(pending.toLowerCase(Locale.ROOT));
+                                        }
+                                        for (String pending : ArmyAI.pendingGear.keySet()) {
+                                            reservedLower.add(pending.toLowerCase(Locale.ROOT));
+                                        }
+
+                                        UsernameManager.BatchAllocator nameAllocator =
+                                                UsernameManager.getInstance().createBatchAllocator(reservedLower, rand);
+
                                         int spawned = 0;
-                                        int attempts = 0;
 
-                                        // Track names used IN THIS BATCH to prevent asking for the same name twice
-                                        Set<String> usedInBatch = new HashSet<>();
-
-                                        while (spawned < targetCount && attempts < targetCount * 5) {
-                                            attempts++;
-
-                                            String name = getRandomName(rand);
-
-                                            // 1. Sanitize
-                                            name = name.trim();
-
-                                            // 2. Check Uniqueness
-                                            if (server.getPlayerList().getPlayerByName(name) != null || usedInBatch.contains(name)) {
-                                                if (attempts > targetCount * 2) {
-                                                    String suffix = "_" + rand.nextInt(100);
-                                                    if (name.length() + suffix.length() > 16) {
-                                                        name = name.substring(0, 16 - suffix.length());
-                                                    }
-                                                    name = name + suffix;
-                                                } else {
-                                                    continue;
-                                                }
+                                        while (spawned < targetCount) {
+                                            String name = nameAllocator.allocateNext();
+                                            if (name == null) {
+                                                int partial = spawned;
+                                                int requested = targetCount;
+                                                ctx.getSource().sendFailure(Component.literal(
+                                                        "Failed to allocate a unique bot username after bounded retries. Spawned "
+                                                                + partial + " of " + requested + " bots."));
+                                                return partial > 0 ? 1 : 0;
                                             }
 
-                                            // 3. Execute
-                                            usedInBatch.add(name);
+                                            // Execute spawn with reserved unique name
                                             ArmyConfig.BotClass assignedClass = selectedClasses.get(spawned);
                                             ArmyAI.pendingBotClasses.put(name, assignedClass);
 
@@ -329,18 +315,20 @@ public class ArmyCommands {
                             )
                     )
                     .then(literal("attack")
-                            .then(argument("target", EntityArgument.player())
-                                    .executes(ctx -> {
-                                        Entity target = EntityArgument.getEntity(ctx, "target");
-                                        if (target == null) return 0;
-                                        java.util.List<ServerPlayer> bots = getArmyBots(ctx.getSource().getServer());
-                                        for (ServerPlayer b : bots) {
-                                            ArmyAI.botTargets.put(b.getUUID(), target.getUUID());
-                                        }
-                                        ArmyAI.botStates.replaceAll((k, v) -> ArmyAI.State.ATTACK);
-                                        ctx.getSource().sendSuccess(() -> Component.literal("Army engaging: " + target.getName().getString()), true);
-                                        return 1;
-                                    })
+                            .then(argument("target1", EntityArgument.player())
+                                    .executes(ctx -> executeAttack(ctx, 1))
+                                    .then(argument("target2", EntityArgument.player())
+                                            .executes(ctx -> executeAttack(ctx, 2))
+                                            .then(argument("target3", EntityArgument.player())
+                                                    .executes(ctx -> executeAttack(ctx, 3))
+                                                    .then(argument("target4", EntityArgument.player())
+                                                            .executes(ctx -> executeAttack(ctx, 4))
+                                                            .then(argument("target5", EntityArgument.player())
+                                                                    .executes(ctx -> executeAttack(ctx, 5))
+                                                            )
+                                                    )
+                                            )
+                                    )
                             )
                     )
                     .then(literal("stop")
@@ -622,6 +610,78 @@ public class ArmyCommands {
                                     })
                             )
                     )
+                    .then(literal("names")
+                            .then(literal("add")
+                                    .then(argument("username", StringArgumentType.string())
+                                            .executes(ctx -> {
+                                                String raw = StringArgumentType.getString(ctx, "username");
+                                                UsernameManager.AddResult res = UsernameManager.getInstance().addName(raw);
+                                                return switch (res.status()) {
+                                                    case ADDED -> {
+                                                        ctx.getSource().sendSuccess(() -> Component.literal("Added custom bot username: " + res.existingName()), true);
+                                                        yield 1;
+                                                    }
+                                                    case INVALID -> {
+                                                        ctx.getSource().sendFailure(Component.literal("Invalid username! Must be 3-16 characters using only English letters, digits, and underscores."));
+                                                        yield 0;
+                                                    }
+                                                    case DUPLICATE -> {
+                                                        ctx.getSource().sendFailure(Component.literal("Username already exists in the custom list as '" + res.existingName() + "'."));
+                                                        yield 0;
+                                                    }
+                                                    case IO_ERROR -> {
+                                                        ctx.getSource().sendFailure(Component.literal("Failed to save usernames.txt. Check server logs."));
+                                                        yield 0;
+                                                    }
+                                                };
+                                            })
+                                    )
+                            )
+                            .then(literal("remove")
+                                    .then(argument("username", StringArgumentType.string())
+                                            .suggests((ctx, builder) -> {
+                                                for (String n : UsernameManager.getInstance().getCustomNames()) {
+                                                    builder.suggest(n);
+                                                }
+                                                return builder.buildFuture();
+                                            })
+                                            .executes(ctx -> {
+                                                String raw = StringArgumentType.getString(ctx, "username");
+                                                UsernameManager.RemoveResult res = UsernameManager.getInstance().removeName(raw);
+                                                return switch (res.status()) {
+                                                    case REMOVED -> {
+                                                        ctx.getSource().sendSuccess(() -> Component.literal("Removed custom bot username: " + res.removedName()), true);
+                                                        yield 1;
+                                                    }
+                                                    case NOT_FOUND -> {
+                                                        ctx.getSource().sendFailure(Component.literal("Username '" + raw.trim() + "' was not found in the custom list."));
+                                                        yield 0;
+                                                    }
+                                                    case IO_ERROR -> {
+                                                        ctx.getSource().sendFailure(Component.literal("Failed to update usernames.txt. Check server logs."));
+                                                        yield 0;
+                                                    }
+                                                };
+                                            })
+                                    )
+                            )
+                            .then(literal("list")
+                                    .executes(ctx -> executeListNames(ctx, 1))
+                                    .then(argument("page", IntegerArgumentType.integer(1))
+                                            .executes(ctx -> executeListNames(ctx, IntegerArgumentType.getInteger(ctx, "page")))
+                                    )
+                            )
+                            .then(literal("reload")
+                                    .executes(ctx -> {
+                                        UsernameManager.LoadResult result = UsernameManager.getInstance().reload();
+                                        ctx.getSource().sendSuccess(() -> Component.literal(
+                                                "Reloaded usernames.txt: " + result.validCount() + " valid name(s) loaded, "
+                                                        + result.invalidCount() + " invalid skipped, "
+                                                        + result.duplicateCount() + " duplicate(s) skipped."), true);
+                                        return 1;
+                                    })
+                            )
+                    )
                     .then(literal("config")
                             .then(literal("difficulty")
                                     .then(argument("level", StringArgumentType.word())
@@ -640,6 +700,34 @@ public class ArmyCommands {
                                                     ctx.getSource().sendFailure(Component.literal("Invalid difficulty! Choose NOOB, EASY, MEDIUM, HARD, ANUBIS, CUSTOM"));
                                                 }
                                                 return 1;
+                                            })
+                                    )
+                            )
+                            .then(literal("inventory")
+                                    .then(argument("botClass", StringArgumentType.word())
+                                            .suggests((ctx, builder) -> {
+                                                for (ArmyConfig.BotClass bc : ArmyConfig.BotClass.values()) {
+                                                    builder.suggest(bc.name());
+                                                }
+                                                return builder.buildFuture();
+                                            })
+                                            .executes(ctx -> {
+                                                Entity executor = ctx.getSource().getEntity();
+                                                if (!(executor instanceof ServerPlayer player) || executor instanceof EntityPlayerMPFake) {
+                                                    ctx.getSource().sendFailure(Component.literal("Only real players can open the bot inventory editor."));
+                                                    return 0;
+                                                }
+
+                                                String classInput = StringArgumentType.getString(ctx, "botClass").trim().toUpperCase();
+                                                ArmyConfig.BotClass botClass;
+                                                try {
+                                                    botClass = ArmyConfig.BotClass.valueOf(classInput);
+                                                } catch (IllegalArgumentException e) {
+                                                    ctx.getSource().sendFailure(Component.literal("Invalid bot class! Valid classes: CLASSIC, SWORD, AXE, GROUND_MACE, ELYTRA_MACE, CRYSTAL, MINECART"));
+                                                    return 0;
+                                                }
+
+                                                return BotInventorySessionManager.openEditor(player, botClass) ? 1 : 0;
                                             })
                                     )
                             )
@@ -699,63 +787,110 @@ public class ArmyCommands {
         });
     }
 
-    private static String getRandomName(Random rand) {
-        // Use fetched list if available
-        if (!FETCHED_NAMES.isEmpty()) {
-            return FETCHED_NAMES.get(rand.nextInt(FETCHED_NAMES.size()));
+    private static int executeListNames(CommandContext<CommandSourceStack> ctx, int requestedPage) {
+        List<String> names = UsernameManager.getInstance().getCustomNames();
+        if (names.isEmpty()) {
+            ctx.getSource().sendSuccess(() -> Component.literal(
+                    "No custom usernames configured in usernames.txt. Built-in backup names are used."), false);
+            return 1;
         }
-        // Fallback to large static list
-        return BACKUP_NAMES[rand.nextInt(BACKUP_NAMES.length)];
+
+        int total = names.size();
+        int totalPages = Math.max(1, (total + NAMES_PAGE_SIZE - 1) / NAMES_PAGE_SIZE);
+        int page = Math.min(requestedPage, totalPages);
+        int fromIndex = (page - 1) * NAMES_PAGE_SIZE;
+        int toIndex = Math.min(total, fromIndex + NAMES_PAGE_SIZE);
+
+        String joined = String.join(", ", names.subList(fromIndex, toIndex));
+        ctx.getSource().sendSuccess(() -> Component.literal(
+                "Custom usernames (" + total + ", page " + page + "/" + totalPages + "): " + joined), false);
+        return 1;
     }
 
-    // --- ENHANCED FETCHING LOGIC ---
-    private static void fetchRealNames() {
-        CompletableFuture.runAsync(() -> {
-            try {
-                // Using minecraft-statistic as it's the most reliable plain HTML list
-                String url = "https://minecraft-statistic.net/en/top-players/";
+    private static int executeAttack(CommandContext<CommandSourceStack> ctx, int targetCount) throws CommandSyntaxException {
+        CommandSourceStack source = ctx.getSource();
+        List<ServerPlayer> targets = new ArrayList<>(targetCount);
+        Set<UUID> seenTargets = new HashSet<>();
 
-                HttpClient client = HttpClient.newHttpClient();
-                HttpRequest request = HttpRequest.newBuilder()
-                        .uri(URI.create(url))
-                        // Updated User-Agent to look exactly like Chrome on Windows
-                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
-                        .GET()
-                        .build();
-
-                HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-
-                if (response.statusCode() == 200) {
-                    String html = response.body();
-                    // Regex matching /en/player/NAME
-                    Pattern pattern = Pattern.compile("href=\"/en/player/([a-zA-Z0-9_]{3,16})\"");
-                    Matcher matcher = pattern.matcher(html);
-
-                    List<String> found = new ArrayList<>();
-                    while (matcher.find()) {
-                        String name = matcher.group(1);
-                        if (!found.contains(name)) {
-                            found.add(name);
-                        }
-                    }
-
-                    if (!found.isEmpty()) {
-                        synchronized (FETCHED_NAMES) {
-                            FETCHED_NAMES.clear();
-                            FETCHED_NAMES.addAll(found);
-                        }
-                        System.out.println("[ArmyMod] Fetched " + found.size() + " names dynamically.");
-                    }
-                }
-            } catch (Exception e) {
-                // Silently fail - we have the massive backup list now
+        for (int i = 1; i <= targetCount; i++) {
+            ServerPlayer target = EntityArgument.getPlayer(ctx, "target" + i);
+            if (!seenTargets.add(target.getUUID())) {
+                source.sendFailure(Component.literal("Each target must be a different player."));
+                return 0;
             }
-        });
+            targets.add(target);
+        }
+
+        List<ServerPlayer> bots = getArmyBots(source.getServer());
+        if (bots.isEmpty()) {
+            source.sendFailure(Component.literal("No army bots are currently available. Spawn bots first."));
+            return 0;
+        }
+
+        if (targets.size() > bots.size()) {
+            source.sendFailure(Component.literal("There are not enough bots to target multiple players at the same time. Spawn more bots and try again."));
+            return 0;
+        }
+
+        for (ServerPlayer target : targets) {
+            boolean incompatibleDimension = bots.stream().anyMatch(bot -> bot.level() != target.level());
+            if (incompatibleDimension) {
+                source.sendFailure(Component.literal("Cannot engage " + target.getName().getString()
+                        + ": target is in dimension " + target.level().dimension().identifier()
+                        + ", which does not match all army bots."));
+                return 0;
+            }
+        }
+
+        // Build balanced deterministic assignment before mutating any global state
+        int totalBots = bots.size();
+        int numTargets = targets.size();
+        int baseGroupSize = totalBots / numTargets;
+        int remainder = totalBots % numTargets;
+
+        Map<UUID, UUID> newAssignments = new LinkedHashMap<>(totalBots);
+        int[] assignedCounts = new int[numTargets];
+        int botIndex = 0;
+
+        for (int t = 0; t < numTargets; t++) {
+            UUID targetUuid = targets.get(t).getUUID();
+            int groupSize = baseGroupSize + (t < remainder ? 1 : 0);
+            assignedCounts[t] = groupSize;
+            for (int k = 0; k < groupSize; k++) {
+                newAssignments.put(bots.get(botIndex++).getUUID(), targetUuid);
+            }
+        }
+
+        // Apply assignments atomically and prune disconnected/removed bots
+        Set<UUID> liveBotIds = bots.stream().map(ServerPlayer::getUUID).collect(Collectors.toSet());
+        ArmyAI.botTargets.keySet().retainAll(liveBotIds);
+        ArmyAI.botStates.keySet().retainAll(liveBotIds);
+
+        for (Map.Entry<UUID, UUID> entry : newAssignments.entrySet()) {
+            ArmyAI.botTargets.put(entry.getKey(), entry.getValue());
+            ArmyAI.botStates.put(entry.getKey(), ArmyAI.State.ATTACK);
+        }
+
+        if (numTargets == 1) {
+            String targetName = targets.get(0).getName().getString();
+            source.sendSuccess(() -> Component.literal("Army engaging " + targetName + " with all available bots."), true);
+        } else {
+            StringBuilder summary = new StringBuilder();
+            summary.append("Army engaging ").append(numTargets).append(" targets with ").append(totalBots).append(" bots. Assignments: ");
+            for (int t = 0; t < numTargets; t++) {
+                if (t > 0) summary.append(", ");
+                summary.append(targets.get(t).getName().getString()).append(" (").append(assignedCounts[t]).append(")");
+            }
+            summary.append(".");
+            String message = summary.toString();
+            source.sendSuccess(() -> Component.literal(message), true);
+        }
+        return 1;
     }
 
     private static java.util.List<ServerPlayer> getArmyBots(MinecraftServer server) {
         return server.getPlayerList().getPlayers().stream()
-                .filter(p -> ArmyAI.botStates.containsKey(p.getUUID()))
+                .filter(p -> ArmyAI.botStates.containsKey(p.getUUID()) && p.isAlive() && !p.isRemoved())
                 .collect(Collectors.toList());
     }
 }

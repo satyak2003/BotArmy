@@ -56,5 +56,39 @@ public class ArmyConfig {
         public int crystalCount = 0;
         public int minecartCount = 0;
         public int classicCount = 0;
+
+        // Per-class total totem supply (0-64, default 4)
+        public int classicTotems = 4;
+        public int swordTotems = 4;
+        public int axeTotems = 4;
+        public int groundMaceTotems = 4;
+        public int elytraMaceTotems = 4;
+        public int crystalTotems = 4;
+        public int minecartTotems = 4;
+
+        /** Returns the clamped (0-64) total totem count configured for the given bot class. */
+        public int getTotemCount(BotClass botClass) {
+            if (botClass == null) {
+                return 4;
+            }
+            int raw = switch (botClass) {
+                case CLASSIC -> classicTotems;
+                case SWORD -> swordTotems;
+                case AXE -> axeTotems;
+                case GROUND_MACE -> groundMaceTotems;
+                case ELYTRA_MACE -> elytraMaceTotems;
+                case CRYSTAL -> crystalTotems;
+                case MINECART -> minecartTotems;
+            };
+            return Math.max(0, Math.min(64, raw));
+        }
+    }
+
+    /** Returns the clamped (0-64) total totem count configured for the given bot class. */
+    public int getTotemCount(BotClass botClass) {
+        if (classSettings == null) {
+            return 4;
+        }
+        return classSettings.getTotemCount(botClass);
     }
 }

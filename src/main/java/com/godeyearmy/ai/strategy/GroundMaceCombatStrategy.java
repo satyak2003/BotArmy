@@ -22,6 +22,8 @@ public class GroundMaceCombatStrategy implements CombatStrategy {
         boolean lowHealth = bot.getHealth() < 8.0f;
         long time = bot.level().getGameTime();
 
+        ArmyAI.refillTotem(bot);
+
         if (bot.tickCount % 20 == 0) {
             Vec3 lastPos = ArmyAI.lastPositions.get(bot.getUUID());
             if (lastPos != null && lastPos.distanceTo(bot.position()) < 1.0 && dist > 3.0) {
@@ -38,8 +40,7 @@ public class GroundMaceCombatStrategy implements CombatStrategy {
 
         if ((isStuckInWater || isStuckInHole) && dist > 5.0) {
             long lastPearl = ArmyAI.pearlCooldowns.getOrDefault(bot.getUUID(), 0L);
-            if ((time - lastPearl) > 60) {
-                if (ArmyAI.getSelectedSlot(bot) != 5) ArmyAI.setSelectedSlot(bot, 5);
+            if ((time - lastPearl) > 60 && ArmyAI.selectItem(bot, Items.ENDER_PEARL)) {
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 bot.setXRot(-45.0f);
                 bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
@@ -61,7 +62,7 @@ public class GroundMaceCombatStrategy implements CombatStrategy {
 
         if (lowHealth) {
             if (dist < 3.5) {
-                if (ArmyAI.getSelectedSlot(bot) != 0) ArmyAI.setSelectedSlot(bot, 0);
+                ArmyAI.selectSwordOrWeapon(bot);
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 if (bot.getAttackStrengthScale(0.0f) >= 0.8f) {
                     bot.swing(InteractionHand.MAIN_HAND);
@@ -69,8 +70,9 @@ public class GroundMaceCombatStrategy implements CombatStrategy {
                 }
                 return;
             }
-            if (ArmyAI.getSelectedSlot(bot) != 1) ArmyAI.setSelectedSlot(bot, 1);
-            if (!bot.isUsingItem()) bot.startUsingItem(InteractionHand.MAIN_HAND);
+            if (ArmyAI.selectFood(bot)) {
+                if (!bot.isUsingItem()) bot.startUsingItem(InteractionHand.MAIN_HAND);
+            }
 
             Vec3 awayDir = bot.position().subtract(target.position()).normalize();
             Vec3 lookTarget = bot.position().add(awayDir.scale(5));
@@ -79,7 +81,7 @@ public class GroundMaceCombatStrategy implements CombatStrategy {
             Vec3 sep = ArmyAI.getSeparation(bot);
             ArmyAI.applyVelocityRaw(bot, (awayDir.x + sep.x) * 0.45, (awayDir.z + sep.z) * 0.45);
             bot.setSprinting(true);
-            if (bot.horizontalCollision && bot.onGround()) bot.jumpFromGround();
+            if (bot.horizontalCollision) ArmyAI.tryJump(bot);
             return;
         }
 
@@ -96,7 +98,9 @@ public class GroundMaceCombatStrategy implements CombatStrategy {
             ArmyAI.applyVelocityRaw(bot, dx, dz);
 
             if (falling && bot.fallDistance > 1.0f) {
-                if (ArmyAI.getSelectedSlot(bot) != 4) ArmyAI.setSelectedSlot(bot, 4);
+                if (!ArmyAI.selectMace(bot)) {
+                    ArmyAI.selectSwordOrWeapon(bot);
+                }
                 
                 if (bot.fallDistance > 1.5f && dist < 4.5) {
                     // Minecraft mace smash can trigger regardless of full attack cooldown if fall distance > 1.5
@@ -104,21 +108,22 @@ public class GroundMaceCombatStrategy implements CombatStrategy {
                     bot.attack(target);
                 }
             } else {
-                if (ArmyAI.getSelectedSlot(bot) != 0) ArmyAI.setSelectedSlot(bot, 0);
+                ArmyAI.selectSwordOrWeapon(bot);
             }
         } else {
-            if (dist <= 3.5 && canUseCharge && !lowHealth) {
-                if (ArmyAI.getSelectedSlot(bot) != 2) ArmyAI.setSelectedSlot(bot, 2);
+            if (dist <= 3.5 && canUseCharge && !lowHealth && !ArmyAI.isInKnockback(bot)
+                    && ArmyAI.hasItem(bot, s -> s.is(Items.MACE))
+                    && ArmyAI.selectItem(bot, Items.WIND_CHARGE)) {
                 bot.setXRot(90.0f);
                 bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
                 bot.swing(InteractionHand.MAIN_HAND);
                 ArmyAI.windChargeCooldowns.put(bot.getUUID(), time);
                 
-                if (bot.onGround()) bot.jumpFromGround();
-                bot.setDeltaMovement(0, bot.getDeltaMovement().y, 0);
+                ArmyAI.tryJump(bot);
+                ArmyAI.applyVelocityRaw(bot, 0, 0);
                 return;
             } else {
-                if (ArmyAI.getSelectedSlot(bot) != 0) ArmyAI.setSelectedSlot(bot, 0);
+                ArmyAI.selectSwordOrWeapon(bot);
 
                 Vec3 separation = ArmyAI.getSeparation(bot);
                 Vec3 jitter = ArmyAI.getRandomJitter(bot);
@@ -129,7 +134,7 @@ public class GroundMaceCombatStrategy implements CombatStrategy {
                     double moveZ = dir.z * 0.28 + separation.z * 0.3 + jitter.z;
                     ArmyAI.applyVelocityRaw(bot, moveX, moveZ);
                     bot.setSprinting(true);
-                    if (bot.horizontalCollision && bot.onGround()) bot.jumpFromGround();
+                    if (bot.horizontalCollision) ArmyAI.tryJump(bot);
                 } else {
                     ArmyAI.applyVelocityRaw(bot, separation.x * 0.15 + jitter.x, separation.z * 0.15 + jitter.z);
                     bot.setSprinting(false);

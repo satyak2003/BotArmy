@@ -34,7 +34,7 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
     private static final Map<UUID, Integer> stateTicks = new HashMap<>();
     private static final Map<UUID, Long> rocketCooldowns = new HashMap<>();
     private static final Map<UUID, Long> diveCooldowns = new HashMap<>();
-    private static final int ELYTRA_SLOT = 9; // Inventory slot we use to store Elytra/Chestplate
+    private static final Map<UUID, Integer> chestplateStorageSlot = new HashMap<>();
 
     @Override
     public void tick(BotContext context) {
@@ -49,14 +49,7 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
         double dist = bot.distanceTo(target);
         boolean lowHealth = bot.getHealth() < 8.0f;
 
-        // Force Totem in Offhand explicitly
-        if (bot.getOffhandItem().isEmpty() || bot.getOffhandItem().getItem() != Items.TOTEM_OF_UNDYING) {
-            ItemStack inventoryTotems = bot.getInventory().getItem(13);
-            if (inventoryTotems.getItem() == Items.TOTEM_OF_UNDYING && !inventoryTotems.isEmpty()) {
-                bot.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.TOTEM_OF_UNDYING));
-                inventoryTotems.shrink(1);
-            }
-        }
+        ArmyAI.refillTotem(bot);
 
         // --- MOBILITY & STUCK DETECTION (Always Active) ---
         if (bot.tickCount % 20 == 0) {
@@ -75,9 +68,9 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
 
         if ((isStuckInWater || isStuckInHole) && dist > 5.0) {
             long lastPearl = ArmyAI.pearlCooldowns.getOrDefault(id, 0L);
-            if ((time - lastPearl) > 60) {
+            if ((time - lastPearl) > 60 && ArmyAI.selectItem(bot, Items.ENDER_PEARL)) {
                 abortAttack(bot);
-                if (ArmyAI.getSelectedSlot(bot) != 5) ArmyAI.setSelectedSlot(bot, 5);
+                ArmyAI.selectItem(bot, Items.ENDER_PEARL);
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 bot.setXRot(-45.0f);
                 bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
@@ -92,9 +85,9 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
         long lastCharge = ArmyAI.windChargeCooldowns.getOrDefault(id, 0L);
         boolean canUseCharge = (time - lastCharge) > 40;
 
-        if (yDiff > 2.5 && dist < 5.0 && bot.horizontalCollision && canUseCharge) {
+        if (yDiff > 2.5 && dist < 5.0 && bot.horizontalCollision && canUseCharge && ArmyAI.selectItem(bot, Items.WIND_CHARGE)) {
             abortAttack(bot);
-            if (ArmyAI.getSelectedSlot(bot) != 2) ArmyAI.setSelectedSlot(bot, 2);
+            ArmyAI.selectItem(bot, Items.WIND_CHARGE);
             bot.setXRot(90.0f);
             bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
             bot.swing(InteractionHand.MAIN_HAND);
@@ -105,7 +98,7 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
         if (lowHealth) {
             abortAttack(bot);
             if (dist < 3.5) {
-                if (ArmyAI.getSelectedSlot(bot) != 0) ArmyAI.setSelectedSlot(bot, 0);
+                ArmyAI.selectSwordOrWeapon(bot);
                 bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
                 if (bot.getAttackStrengthScale(0.0f) >= 0.8f) {
                     bot.swing(InteractionHand.MAIN_HAND);
@@ -113,8 +106,9 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
                 }
                 return;
             }
-            if (ArmyAI.getSelectedSlot(bot) != 1) ArmyAI.setSelectedSlot(bot, 1);
-            if (!bot.isUsingItem()) bot.startUsingItem(InteractionHand.MAIN_HAND);
+            if (ArmyAI.selectFood(bot)) {
+                if (!bot.isUsingItem()) bot.startUsingItem(InteractionHand.MAIN_HAND);
+            }
 
             Vec3 awayDir = bot.position().subtract(target.position()).normalize();
             Vec3 lookTarget = bot.position().add(awayDir.scale(5));
@@ -123,7 +117,7 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
             Vec3 sep = ArmyAI.getSeparation(bot);
             ArmyAI.applyVelocityRaw(bot, (awayDir.x + sep.x) * 0.45, (awayDir.z + sep.z) * 0.45);
             bot.setSprinting(true);
-            if (bot.horizontalCollision && bot.onGround()) bot.jumpFromGround();
+            if (bot.horizontalCollision) ArmyAI.tryJump(bot);
             return;
         }
 
@@ -131,15 +125,8 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
         int ticksInState = stateTicks.getOrDefault(id, 0);
         stateTicks.put(id, ticksInState + 1);
 
-        // Auto-restock rockets
-        if (bot.getInventory().getItem(6).isEmpty() || bot.getInventory().getItem(6).getItem() != Items.FIREWORK_ROCKET) {
-            int rocketSlot = bot.getInventory().findSlotMatchingItem(new ItemStack(Items.FIREWORK_ROCKET));
-            if (rocketSlot >= 0 && rocketSlot != 6) {
-                bot.getInventory().setItem(6, bot.getInventory().getItem(rocketSlot).copy());
-                bot.getInventory().setItem(rocketSlot, ItemStack.EMPTY);
-            }
-        }
-        boolean hasRockets = bot.getInventory().contains(new ItemStack(Items.FIREWORK_ROCKET));
+        boolean hasRockets = ArmyAI.hasItem(bot, s -> s.is(Items.FIREWORK_ROCKET));
+        boolean hasMace = ArmyAI.hasItem(bot, s -> s.is(Items.MACE));
 
         switch (state) {
             case GROUND_COMBAT:
@@ -147,12 +134,11 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
                 
                 // Decide to take off
                 long lastDive = diveCooldowns.getOrDefault(id, 0L);
-                if (hasRockets && time > lastDive && bot.onGround() && !lowHealth && target.isAlive()) {
-                    // Check Elytra availability in inventory or chest
+                if (hasRockets && hasMace && time > lastDive && bot.onGround() && !lowHealth && !ArmyAI.isInKnockback(bot) && target.isAlive()) {
                     ItemStack chestArmor = bot.getItemBySlot(EquipmentSlot.CHEST);
-                    ItemStack storedArmor = bot.getInventory().getItem(ELYTRA_SLOT);
+                    int elytraSlot = ArmyAI.findItemSlot(bot, Items.ELYTRA);
                     
-                    if (storedArmor.getItem() == Items.ELYTRA || chestArmor.getItem() == Items.ELYTRA) {
+                    if (elytraSlot >= 0 || chestArmor.getItem() == Items.ELYTRA) {
                         botStates.put(id, ElytraState.EQUIP_ELYTRA);
                         stateTicks.put(id, 0);
                     }
@@ -162,10 +148,15 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
             case EQUIP_ELYTRA:
                 ItemStack chestItem = bot.getItemBySlot(EquipmentSlot.CHEST);
                 if (chestItem.getItem() != Items.ELYTRA) {
-                    // Swap
-                    ItemStack stored = bot.getInventory().getItem(ELYTRA_SLOT);
+                    int elytraSlot = ArmyAI.findItemSlot(bot, Items.ELYTRA);
+                    if (elytraSlot < 0) {
+                        abortAttack(bot);
+                        return;
+                    }
+                    ItemStack stored = bot.getInventory().getItem(elytraSlot);
                     bot.setItemSlot(EquipmentSlot.CHEST, stored.copy());
-                    bot.getInventory().setItem(ELYTRA_SLOT, chestItem.copy());
+                    bot.getInventory().setItem(elytraSlot, chestItem.copy());
+                    chestplateStorageSlot.put(id, elytraSlot);
                 }
                 if (ticksInState > 2) { // Give a tiny delay for sanity
                     botStates.put(id, ElytraState.INITIATE_GLIDE);
@@ -175,7 +166,7 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
 
             case INITIATE_GLIDE:
                 if (ticksInState == 1) {
-                    if (bot.onGround()) bot.jumpFromGround();
+                    ArmyAI.tryJump(bot);
                 } else if (ticksInState == 4) {
                     bot.startFallFlying(); // Delayed trigger ensures we are physically off the ground
                 }
@@ -190,7 +181,10 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
                 break;
 
             case FIREWORK_BOOST:
-                if (ArmyAI.getSelectedSlot(bot) != 6) ArmyAI.setSelectedSlot(bot, 6); // Fireworks
+                if (!ArmyAI.selectItem(bot, Items.FIREWORK_ROCKET)) {
+                    abortAttack(bot);
+                    return;
+                }
                 bot.setXRot(-45.0f); // Look up 45 degrees
                 bot.getMainHandItem().use(bot.level(), bot, InteractionHand.MAIN_HAND);
                 bot.swing(InteractionHand.MAIN_HAND);
@@ -255,14 +249,9 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
 
             case UNEQUIP_ELYTRA:
                 // Instantly swap Elytra back to chestplate
-                chestItem = bot.getItemBySlot(EquipmentSlot.CHEST);
-                if (chestItem.getItem() == Items.ELYTRA) {
-                    ItemStack stored = bot.getInventory().getItem(ELYTRA_SLOT);
-                    bot.setItemSlot(EquipmentSlot.CHEST, stored.copy());
-                    bot.getInventory().setItem(ELYTRA_SLOT, chestItem.copy());
-                }
+                swapElytraToChestplate(bot);
                 // Transition to sword to fall
-                if (ArmyAI.getSelectedSlot(bot) != 0) ArmyAI.setSelectedSlot(bot, 0);
+                ArmyAI.selectSwordOrWeapon(bot);
                 
                 botStates.put(id, ElytraState.FALLING_MACE_ATTACK);
                 stateTicks.put(id, 0);
@@ -288,8 +277,10 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
 
                 boolean falling = bot.getDeltaMovement().y < -0.1;
                 
-                if (falling && bot.fallDistance > 1.5f) {
-                    if (ArmyAI.getSelectedSlot(bot) != 4) ArmyAI.setSelectedSlot(bot, 4); // Switch to Mace
+                if (falling && bot.fallDistance > 1.0f) {
+                    if (!ArmyAI.selectMace(bot)) {
+                        ArmyAI.selectSwordOrWeapon(bot);
+                    }
                     
                     if (dist < 4.5 && target.isAlive()) {
                         bot.swing(InteractionHand.MAIN_HAND);
@@ -299,7 +290,7 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
                         stateTicks.put(id, 0);
                     }
                 } else {
-                    if (ArmyAI.getSelectedSlot(bot) != 0) ArmyAI.setSelectedSlot(bot, 0); // Keep sword while falling early
+                    ArmyAI.selectSwordOrWeapon(bot); // Keep sword while falling early
                 }
                 break;
 
@@ -322,7 +313,7 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
     }
 
     private void doGroundCombat(ServerPlayer bot, LivingEntity target, double dist, boolean canUseCharge) {
-        if (ArmyAI.getSelectedSlot(bot) != 0) ArmyAI.setSelectedSlot(bot, 0);
+        ArmyAI.selectSwordOrWeapon(bot);
         bot.lookAt(EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
 
         Vec3 separation = ArmyAI.getSeparation(bot);
@@ -334,30 +325,45 @@ public class ElytraMaceCombatStrategy implements CombatStrategy {
             double moveZ = dir.z * 0.28 + separation.z * 0.3 + jitter.z;
             ArmyAI.applyVelocityRaw(bot, moveX, moveZ);
             bot.setSprinting(true);
-            if (bot.horizontalCollision && bot.onGround()) bot.jumpFromGround();
+            if (bot.horizontalCollision) ArmyAI.tryJump(bot);
         } else {
             ArmyAI.applyVelocityRaw(bot, separation.x * 0.15 + jitter.x, separation.z * 0.15 + jitter.z);
             bot.setSprinting(false);
             if (bot.getAttackStrengthScale(0.0f) >= 1.0f) {
-                if (bot.onGround() && ArmyAI.random.nextBoolean()) bot.jumpFromGround();
+                if (ArmyAI.random.nextBoolean()) ArmyAI.tryJump(bot);
                 bot.swing(InteractionHand.MAIN_HAND);
                 bot.attack(target);
             }
         }
     }
 
+    private void swapElytraToChestplate(ServerPlayer bot) {
+        UUID id = bot.getUUID();
+        ItemStack chestItem = bot.getItemBySlot(EquipmentSlot.CHEST);
+        if (chestItem.getItem() != Items.ELYTRA) {
+            return;
+        }
+
+        int swapSlot = chestplateStorageSlot.getOrDefault(id, -1);
+        if (swapSlot < 0 || swapSlot >= 36) {
+            swapSlot = ArmyAI.findItemSlot(bot, stack -> {
+                if (stack.is(Items.ELYTRA)) return false;
+                var eq = stack.get(net.minecraft.core.component.DataComponents.EQUIPPABLE);
+                return eq != null && eq.slot() == EquipmentSlot.CHEST;
+            });
+        }
+        if (swapSlot >= 0 && swapSlot < 36) {
+            ItemStack stored = bot.getInventory().getItem(swapSlot);
+            bot.setItemSlot(EquipmentSlot.CHEST, stored.copy());
+            bot.getInventory().setItem(swapSlot, chestItem.copy());
+            chestplateStorageSlot.remove(id);
+        }
+    }
+
     private void abortAttack(ServerPlayer bot) {
         UUID id = bot.getUUID();
-        
-        // Restore chestplate if we have Elytra equipped
-        ItemStack chestItem = bot.getItemBySlot(EquipmentSlot.CHEST);
-        if (chestItem.getItem() == Items.ELYTRA) {
-            ItemStack stored = bot.getInventory().getItem(ELYTRA_SLOT);
-            bot.setItemSlot(EquipmentSlot.CHEST, stored.copy());
-            bot.getInventory().setItem(ELYTRA_SLOT, chestItem.copy());
-        }
-        
-        if (ArmyAI.getSelectedSlot(bot) != 0) ArmyAI.setSelectedSlot(bot, 0);
+        swapElytraToChestplate(bot);
+        ArmyAI.selectSwordOrWeapon(bot);
         botStates.put(id, ElytraState.GROUND_COMBAT);
     }
 }
